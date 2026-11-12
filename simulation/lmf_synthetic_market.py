@@ -41,6 +41,7 @@ parent_dir = Path(__file__).resolve().parent.parent
 sys.path.append(str(parent_dir))
 
 from lmf import simulate_lmf, simulate_lmf_lambda
+from lmf_mixture import simulate_lmf_mixture
 import volumes_generation as vg
 import tim
 import tim_parametric
@@ -119,16 +120,17 @@ def load_price_model(price_model, models_dir, delta, p_price):
 # LAYER 1 - SEGNI (+ id dei metaordini LMF)
 # ---------------------------------------------------------------------------
 
-def generate_signs(n_steps, alpha, n_traders=None, lambda_lmf=None):
+def generate_signs(n_steps, lmf_mode, alpha, n_traders, lambda_lmf, mixture_params):
     """Ritorna (signs, meta_ids): segni (+1/-1) e id del metaordine LMF di ogni trade
     (-1 per i trade di rumore)."""
-    if n_traders is not None:
+    if lmf_mode == 'n':
         signs, meta_ids = simulate_lmf(alpha, n_traders, n_steps, return_meta_ids=True)
-    elif lambda_lmf is not None:
-        signs, _, _, meta_ids = simulate_lmf_lambda(alpha, lambda_lmf, n_steps,
-                                                    return_meta_ids=True)
+    elif lmf_mode == 'lambda':
+        signs, _, _, meta_ids = simulate_lmf_lambda(alpha, lambda_lmf, n_steps, return_meta_ids=True)
+    elif lmf_mode == 'mixture':
+        signs, meta_ids = simulate_lmf_mixture(n_steps=n_steps, **mixture_params)
     else:
-        raise ValueError("Fornire n_traders o lambda_lmf per LMF.")
+        raise ValueError("ERRORE nella generazione dei segni.")
     return np.asarray(signs, dtype=float), np.asarray(meta_ids, dtype=np.int64)
 
 
@@ -190,17 +192,17 @@ def generate_prices(price_model, price_params, sim_v, initial_v, P0, rng, bootst
 # PIPELINE GIORNALIERA
 # ---------------------------------------------------------------------------
 
-def simulate_day(prices_real, volumes_real, signs_real, rng, *,
+def simulate_day(prices_real, volumes_real, signs_real, rng, lmf_mode, *,
                  alpha, n_traders, lambda_lmf,
                  volume_model, volume_params,
-                 price_model, price_params, bootstrap):
+                 price_model, price_params, mixture_params, bootstrap):
     """Ritorna (prices, volumes, signs, meta_ids), tutti di lunghezza n_trades."""
     n_trades = len(prices_real)
     P0 = float(prices_real[0])
     p = int(price_params["p"])
     n_tot = n_trades + p
 
-    signs_all, ids_all = generate_signs(n_tot, alpha, n_traders, lambda_lmf)
+    signs_all, ids_all = generate_signs(n_tot, lmf_mode, alpha, n_traders, lambda_lmf, mixture_params)
     signed_real = np.abs(volumes_real) * signs_real
     vols_all = generate_volumes(n_tot, volumes_real, volume_model, volume_params, rng, signed_real=signed_real)
     signed_all = signs_all * vols_all
@@ -217,6 +219,7 @@ def simulate_day(prices_real, volumes_real, signs_real, rng, *,
 def run(data_dir=DEFAULT_DATA_DIR,
         out_dir=DEFAULT_OUT_DIR,
         models_dir=MODELS_DIR,
+        lmf_mode='lambda',
         # segni
         alpha=1.5,
         n_traders=None,
@@ -232,6 +235,7 @@ def run(data_dir=DEFAULT_DATA_DIR,
         price_model="tim",            # 'tim' | 'tim_parametric'
         delta=0.0,                    # delta usato nel fit (nome della cartella del modello)
         p_price=1000,                 # p usato nel fit (nome della cartella del modello)
+        mixture_params={},
         bootstrap=True,               # shock dei rendimenti: bootstrap dei residui o gaussiani
         pattern="*.csv",
         seed=42):
@@ -259,10 +263,10 @@ def run(data_dir=DEFAULT_DATA_DIR,
 
         try:
             prices, volumes, signs, meta_ids = simulate_day(
-                prices_real, volumes_real, signs_real, rng,
+                prices_real, volumes_real, signs_real, rng, lmf_mode,
                 alpha=alpha, n_traders=n_traders, lambda_lmf=lambda_lmf,
                 volume_model=volume_model, volume_params=volume_params,
-                price_model=price_model, price_params=price_params,
+                price_model=price_model, price_params=price_params, mixture_params=mixture_params,
                 bootstrap=bootstrap)
         except ValueError as e:
             print(f"  !! Giorno {f.name} saltato: {e}")
@@ -279,15 +283,19 @@ def run(data_dir=DEFAULT_DATA_DIR,
 if __name__ == "__main__":
     run(
         data_dir=DEFAULT_DATA_DIR,
-        out_dir=Path("..") / "database" / "data_lmf_emp_tim_0.1",
+        out_dir=Path("..") / "database" / "data_lmf_mix_emp_tim_param_0.3",
+        lmf_mode='mixture',         # 'n', 'lambda', 'mixture'
         alpha=1.5,
-        n_traders=None,
+        n_traders=100,
         lambda_lmf=0.3,
         save_meta_ids=True,
         volume_model="empirical",   # 'empirical' | 'mem_acd' | 'log_ar' | 'normal_abs'
-        price_model="tim",          # 'tim' | 'tim_parametric'
-        delta=0.1,
+        price_model="tim_parametric",          # 'tim' | 'tim_parametric'
+        delta=0.3,
         p_price=1000,
+        mixture_params={"q": 0.5957439984764361, "n_fast": 2, "alpha_f": 3.259174707751758, "alpha_s": 1.5, 
+                  "lam_s": 0.3022796427114943, "p_rand": 0.18893874278981876, "p_burst": 0.6862082662857913, 
+                  "p_geom": 0.6},
         bootstrap=True,
         seed=42,
     )

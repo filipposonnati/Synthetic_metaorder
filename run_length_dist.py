@@ -6,8 +6,9 @@ import os
 import matplotlib.pyplot as plt
 import numpy as np
 
-from series_gaussian import generate_binary_sequence
+from series_binary_ar import generate_ar_p_binary_sequence
 from lmf import simulate_lmf, simulate_lmf_lambda
+from lmf_mixture import simulate_lmf_mixture
 
 def compute_run_length_distribution(sequence: List[int]) -> Dict[int, int]:
     """
@@ -37,7 +38,8 @@ def plot_run_length_distributions(
     distributions: Union[Dict[int, int], List[Dict[int, int]]], 
     labels: Union[str, List[str]] = None,
     log_scale: Union[bool, str] = 'both',
-    density: bool = True
+    density: bool = True,
+    name = 'run_length_distribution'
 ):
     """
     Plots one or multiple run-length distributions as raw counts or density
@@ -122,9 +124,9 @@ def plot_run_length_distributions(
 
         # Save to cross-platform paths based on the current scale mode
         if current_log_scale:
-            fig.savefig(os.path.join('images', 'run_length_distribution_loglog.png'))
+            fig.savefig(os.path.join('images', 'run_length_dist', f'{name}_loglog.png'))
         else:
-            fig.savefig(os.path.join('images', 'run_length_distribution.png'))
+            fig.savefig(os.path.join('images', 'run_length_dist', f'{name}.png'))
             
         plt.close(fig)
 
@@ -162,15 +164,18 @@ if __name__ == "__main__":
     print('Generate real')
     rld = read_data()
     print('Generate AR')
-    rld_ar = read_data(data_dir=os.path.join('database', 'data_ar_1000'))
+    rld_ar = read_data(data_dir=os.path.join('database', 'data_tim_0.0'))
 
     pooled     = np.load('database/acf_binary.npy')
     p_plus     = float(np.load('database/p_plus.npy'))
     median_len = int(np.load('database/median_len.npy'))
 
+    p_lags = 1000
+    target_rhos = pooled[1:p_lags + 1].tolist()
+
     print('Generate gaussian')
-    gaussian_signs, _ = generate_binary_sequence(pooled, p_plus=p_plus, N=10_000_000, n_realizations=1, seed=42)
-    gaussian_rld = compute_run_length_distribution(gaussian_signs[0])
+    gaussian_signs = generate_ar_p_binary_sequence(10_000_000, target_rhos)
+    gaussian_rld = compute_run_length_distribution(gaussian_signs)
 
     print('Generate LMF')
     lmf_signs = simulate_lmf(1.5, 100, 10_000_000)
@@ -180,9 +185,21 @@ if __name__ == "__main__":
     lmf_signs_lambda, _, _ = simulate_lmf_lambda(1.5, 0.3, 10_000_000)
     lmf_rld_lambda_15_03 = compute_run_length_distribution(lmf_signs_lambda)
 
-    # Calling the method once handles plotting and saving both configurations with aligned ratio graphs
+    print('Generate LMF Mixture')
+    parameters = {"q": 0.5957439984764361, "n_fast": 2, "alpha_f": 3.259174707751758, "alpha_s": 1.5, 
+                  "lam_s": 0.3022796427114943, "p_rand": 0.18893874278981876, "p_burst": 0.6862082662857913, 
+                  "p_geom": 0.6}
+    lmf_signs_mixture, _ = simulate_lmf_mixture(10_000_000, **parameters)
+    lmf_rld_mixture = compute_run_length_distribution(lmf_signs_mixture)
+
     plot_run_length_distributions(
         distributions=[rld, rld_ar, gaussian_rld, lmf_rld_lambda_15_03, lmf_rld_100],
         labels=["Real Data", "AR", "Gaussian", r"LMF $\lambda$ = 0.3 $\alpha$ = 1.5", r"LMF N = 100 $\alpha$ = 1.5"],
-        log_scale='both'
+        log_scale='both', name='run_length_distribution'
+    )
+
+    plot_run_length_distributions(
+        distributions=[rld, gaussian_rld, lmf_rld_lambda_15_03, lmf_rld_mixture],
+        labels=["Real Data", "Gaussian", r"LMF $\lambda$ = 0.3 $\alpha$ = 1.5", 'LMF Mixture'],
+        log_scale='both', name='run_length_distribution_mixture'
     )

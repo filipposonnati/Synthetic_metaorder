@@ -25,14 +25,16 @@ max_pool = 30             # (hmm_lambda) max metaordini attivi nello stato nasco
 eps = 0.0                 # frazione di trade di rumore; anche lista, es. [0.0, 0.05, 0.1]
 block_size = None         # parametri scelti per blocchi di block_size trade (None = per giorno)
 drop_prob = 0.0           # probabilita' di scartare un metaordine con MetaImpact < 0 (0 = mai)
-mcmc_K = 300              # (mcmc) finestra massima (in trade) tra due figli consecutivi dello stesso metaordine
+mcmc_K = 100              # (mcmc) finestra massima (in trade) tra due figli consecutivi dello stesso metaordine
 mcmc_em = 30              # (mcmc) iterazioni di EM stocastico per apprendere lam(eta') e nu[n] (0 = nessun apprendimento)
 mcmc_sweeps = 40          # (mcmc) sweep per iterazione EM
 mcmc_stat = 10            # (mcmc) sweep usati per le statistiche per iterazione EM
 mcmc_final = 200          # (mcmc) sweep finali di campionamento
 mcmc_rho = 0.6            # (mcmc) parametro della proposta geometrica sul rango
-mcmc_learn_files = 5      # (mcmc) >0: apprende i parametri una volta su questo numero di giorni (equispaziati nel
+mcmc_learn_files = 0      # (mcmc) >0: apprende i parametri una volta su questo numero di giorni (equispaziati nel
                           # periodo) e li congela; 0 = comportamento di mcmc_relearn (primo file / ogni file)
+mcmc_burst_dt = 1e-3       # (mcmc) secondi; >0 unisce le stampe consecutive con stesso segno e dt < soglia in un solo
+                          # evento (consigliato 1e-4 sui dati reali). Il filtro n_filter allora conta gli EVENTI (NbEvents)
 mcmc_relearn = False      # (mcmc) True: riapprende i parametri su ogni file (default: appresi sul primo e riusati)
 pre_window = 1000         # n. di trade prima del primo figlio per la colonna PreImbalance
 
@@ -64,6 +66,8 @@ else:
         filename = f'meta_s_mcmc_K{mcmc_K}_{pareto_exp}'
         if mcmc_learn_files > 0:
             filename += f'_L{mcmc_learn_files}'
+        if mcmc_burst_dt > 0:
+            filename += f'_B{mcmc_burst_dt:g}'
     elif mode == 'hmm':
         filename = f'meta_s_{tag(nb_traders)}_hmm_{pareto_exp}'
     elif mode == 'hmm_pareto':
@@ -111,8 +115,8 @@ for path in paths:
                                      max_pool=max_pool, mcmc_K=mcmc_K, mcmc_em=mcmc_em,
                                      mcmc_sweeps=mcmc_sweeps, mcmc_stat=mcmc_stat,
                                      mcmc_final=mcmc_final, mcmc_rho=mcmc_rho,
-                                     mcmc_relearn=mcmc_relearn)
-        meta = meta[meta['NbChild'] >= n_filter]
+                                     mcmc_relearn=mcmc_relearn, mcmc_burst_dt=mcmc_burst_dt)
+        meta = meta[(meta['NbEvents'] if 'NbEvents' in meta.columns else meta['NbChild']) >= n_filter]
         l += len(meta)
 
         meta.to_csv(file_path, mode='a', index=False, header=first)

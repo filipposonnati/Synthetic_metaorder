@@ -1015,7 +1015,7 @@ def _assign_mcmc(signs, day_codes, pareto_exp, K, n_em, n_sweeps, n_stat, n_fina
     _MCMC_CACHE[key] = par
     if learn:
         lam_show = np.round(par.lam_bin[:10], 3)
-        print(f"[mcmc] parametri appresi: lam(eta'=1..) = {lam_show}, nu[n_aperti] = {np.round(par.nu, 3)}")
+        print(f"[mcmc] parametri appresi: lam(eta'=1..) = {lam_show}, nu[n_aperti] = {np.round(par.nu[:8], 3)}")
     return cid
 
 
@@ -1037,8 +1037,8 @@ def learn_mcmc_params(paths, data_dir, pareto_exp, K=100, n_em=30, n_sweeps=40, 
     _, par = run_mcmc(sg_all, dc_all, K=K, n_em=n_em, n_sweeps=n_sweeps, n_stat=n_stat,
                       final_sweeps=0, rho=rho, pareto_exp=float(pareto_exp), params=par)
     _MCMC_CACHE[key] = par
-    print(f"[mcmc] parametri appresi: lam(eta'=1..) = {np.round(par.lam_bin, 3)}, "
-          f"nu[n_aperti] = {np.round(par.nu, 3)}")
+    print(f"[mcmc] parametri appresi: lam(eta'=1..) = {np.round(par.lam_bin[:10], 3)}, "
+          f"nu[n_aperti] = {np.round(par.nu[:8], 3)}")
     return par
 
 
@@ -1049,7 +1049,7 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
              mode='hmm_pareto', drop_prob=0.0, pre_window=1000, n_types=4,
              eps=0.0, lam=0.3, block_size=None, max_pool=30,
              mcmc_K=100, mcmc_em=30, mcmc_sweeps=40, mcmc_stat=10, mcmc_final=200,
-             mcmc_rho=0.6, mcmc_relearn=False):
+             mcmc_rho=0.6, mcmc_relearn=False, mcmc_burst_dt=0.0):
     """
     Genera i metaordini da un file di trade e calcola impatto/volume parziali e totali.
 
@@ -1067,6 +1067,9 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
     mcmc_final : int      (mcmc) sweep finali di campionamento della partizione
     mcmc_rho : float      (mcmc) parametro della proposta geometrica sul rango dei candidati
     mcmc_relearn : bool   (mcmc) se True riapprende i parametri a ogni chiamata (di default li riusa)
+    mcmc_burst_dt : float (mcmc) secondi; > 0: le stampe consecutive con stesso segno e dt < soglia (stesso ordine
+                          eseguito contro piu' controparti) sono unite in un solo evento prima della ricostruzione;
+                          tutte le stampe dell'evento ereditano il metaordine. Aggiunge la colonna NbEvents.
     drop_prob : float in [0, 1]
         probabilita' di scartare un metaordine con MetaImpact < 0 (0 = nessuno scarto)
     pre_window : int      n. di trade di mercato PRIMA del primo figlio per PreImbalance
@@ -1153,8 +1156,22 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
         drop_cols = ['_mid', 'truth_id']
     else:
         if mode == 'mcmc':
-            mid_raw = _assign_mcmc(trades['sign'].to_numpy(), dcodes, float(pareto_exp), mcmc_K, mcmc_em,
-                                   mcmc_sweeps, mcmc_stat, mcmc_final, mcmc_rho, mcmc_relearn)
+            sg_all = trades['sign'].to_numpy()
+            if mcmc_burst_dt and mcmc_burst_dt > 0:
+                tsec = trades['BeginTime'].to_numpy().astype('datetime64[ns]').astype(np.int64) * 1e-9
+                gap = np.r_[np.inf, np.diff(tsec)]
+                new_ev = (np.r_[True, np.sign(sg_all[1:]) != np.sign(sg_all[:-1])]
+                          | (gap >= mcmc_burst_dt) | np.r_[True, dcodes[1:] != dcodes[:-1]])
+                ev_idx = np.cumsum(new_ev) - 1
+                starts = np.flatnonzero(new_ev)
+                print(f"[mcmc] raffiche: {len(sg_all)} stampe -> {len(starts)} eventi (dt < {mcmc_burst_dt:g}s)")
+                cid_ev = _assign_mcmc(sg_all[starts], dcodes[starts], float(pareto_exp), mcmc_K, mcmc_em,
+                                      mcmc_sweeps, mcmc_stat, mcmc_final, mcmc_rho, mcmc_relearn)
+                mid_raw = cid_ev[ev_idx]
+                trades['_ev'] = ev_idx
+            else:
+                mid_raw = _assign_mcmc(sg_all, dcodes, float(pareto_exp), mcmc_K, mcmc_em,
+                                       mcmc_sweeps, mcmc_stat, mcmc_final, mcmc_rho, mcmc_relearn)
             tr_idx = np.zeros(len(mid_raw), dtype=np.int64)
             noise = np.zeros(len(mid_raw), dtype=bool)
         else:
@@ -1168,10 +1185,12 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
         labels = labels.where(~noise, 'Noise')
         trades['trader'] = labels.to_numpy()
         trades['_mid'] = mid_raw
-        drop_cols = ['_mid']
+        drop_cols = ['_mid'] + (['_ev'] if '_ev' in trades.columns else [])
 
     sorted_trades = trades.sort_values(['_mid', 'BeginTime'], kind='stable').reset_index(drop=True)
     meta_ids = pd.factorize(sorted_trades['_mid'])[0].astype(np.int64)
+    nb_events = (sorted_trades.groupby('_mid')['_ev'].nunique() if '_ev' in sorted_trades.columns else None)
+    mid_of_meta = sorted_trades.groupby(meta_ids)['_mid'].first() if nb_events is not None else None
     sorted_trades.drop(columns=drop_cols, inplace=True)
     sorted_trades['metaid'] = meta_ids + 1 + start_id
 
@@ -1214,6 +1233,8 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
 
     nb_child = sorted_trades.groupby('metaid').size().reset_index(name='NbChild')
     metaorders_agg = metaorders_agg.merge(nb_child, on='metaid')
+    if nb_events is not None:
+        metaorders_agg['NbEvents'] = nb_events.reindex(mid_of_meta.to_numpy()).to_numpy()
 
     sorted_trades['NbChild'] = sorted_trades.groupby('metaid')['trader'].transform('count')
     sorted_trades['MetaVolume'] = sorted_trades.groupby('metaid')['PartialVolume'].transform('last')

@@ -31,18 +31,20 @@ def safe_err(std_col, count_col, mean_col=None, fallback=1e-8):
     err = np.where(count_col > 1, std_col / np.sqrt(count_col), fallback)
     return pd.Series(err, index=std_col.index)
 
-def compute_binned_stats(df, n_bins=51, sample_threshold_pct = 0.01):
-    """Bin original values with logarithmically spaced edges; never log the means."""
+def _assign_bins(df, n_bins=51):
+    """Pulisce il df e assegna i bin logaritmici 2D (bin_a, bin_b)."""
     df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=['a', 'b', 'MetaImpact']).copy()
     df = df[(df['a'] > 0) & (df['b'] > 0)]
     if df.empty:
         raise ValueError('No valid positive a/b values to bin')
-
     bins_a = np.logspace(np.log10(df['a'].min()), np.log10(df['a'].max()), n_bins)
     bins_b = np.logspace(np.log10(df['b'].min()), np.log10(df['b'].max()), n_bins)
     df['bin_a'] = pd.cut(df['a'], bins=bins_a, include_lowest=True)
     df['bin_b'] = pd.cut(df['b'], bins=bins_b, include_lowest=True)
+    return df
 
+
+def _aggregate_bins(df):
     grouped = df.groupby(['bin_a', 'bin_b'], observed=True).agg(
         a_mean=('a', 'mean'), a_std=('a', 'std'),
         b_mean=('b', 'mean'), b_std=('b', 'std'),
@@ -50,14 +52,46 @@ def compute_binned_stats(df, n_bins=51, sample_threshold_pct = 0.01):
         impact_std=('MetaImpact', 'std'),
         sample_count=('MetaImpact', 'count'),
     )
-    # Single-observation bins have undefined sample std, not undefined means.
     grouped[['a_std', 'b_std', 'impact_std']] = grouped[['a_std', 'b_std', 'impact_std']].fillna(0)
     grouped['err'] = safe_err(grouped['impact_std'], grouped['sample_count'])
     grouped['a_err'] = safe_err(grouped['a_std'], grouped['sample_count'])
     grouped['b_err'] = safe_err(grouped['b_std'], grouped['sample_count'])
+    return grouped
+
+
+def compute_binned_stats(df, n_bins=51, sample_threshold_pct=0.01):
+    """Bin original values with logarithmically spaced edges; never log the means."""
+    grouped = _aggregate_bins(_assign_bins(df, n_bins))
     mask = grouped['sample_count'] > grouped['sample_count'].max() * sample_threshold_pct
     return grouped, mask
 
+
+def rebin_selected(df, grouped, mask, n_bins_orig=51, n_rebin=31, min_count=1):
+    """
+    Prende i dati grezzi che cadono nei bin selezionati (mask) e li ribinna con una
+    griglia log NUOVA, calcolata sul solo range dei punti selezionati.
+    Così, anche se i bin selezionati sono pochi, il rebinning produce più punti per il fit.
+    Ritorna (grouped_rebinned, mask_rebinned) con la stessa struttura di compute_binned_stats.
+    """
+    binned = _assign_bins(df, n_bins_orig)          # stessi edge usati in compute_binned_stats
+    n = n_bins_orig
+    sel = grouped.index[mask.to_numpy()]
+    sel_keys = (sel.get_level_values(0).codes.astype(np.int64) * n
+                + sel.get_level_values(1).codes.astype(np.int64))
+    row_keys = (binned['bin_a'].cat.codes.to_numpy().astype(np.int64) * n
+                + binned['bin_b'].cat.codes.to_numpy().astype(np.int64))
+    sub = binned[np.isin(row_keys, sel_keys)].copy()
+    if sub.empty or sub['a'].min() == sub['a'].max() or sub['b'].min() == sub['b'].max():
+        return grouped[mask], mask[mask]
+
+    edges_a = np.logspace(np.log10(sub['a'].min()), np.log10(sub['a'].max()), n_rebin)
+    edges_b = np.logspace(np.log10(sub['b'].min()), np.log10(sub['b'].max()), n_rebin)
+    sub['bin_a'] = pd.cut(sub['a'], bins=edges_a, include_lowest=True)
+    sub['bin_b'] = pd.cut(sub['b'], bins=edges_b, include_lowest=True)
+
+    g = _aggregate_bins(sub)
+    g = g[g['sample_count'] >= min_count]
+    return g, pd.Series(True, index=g.index)
 
 def odr_regression(a, b, impact, zerr, xerr, yerr, model_kind='linear'):
     """ODR regression: log-space linear fit or original-space power law."""
@@ -179,89 +213,67 @@ def fit_label(popt, perr, r2, sse, mse, n_bins, model_kind):
             rf"$SSE = {sse:.2g}$, $MSE = {mse:.2g}$" "\n"
             rf"$N_{{bins}} = {n_bins}$")
 
+def _arrays(g):
+    a = g['a_mean'].to_numpy(); b = g['b_mean'].to_numpy(); imp = g['impact_mean'].to_numpy()
+    xe = g['a_err'].to_numpy(); ye = g['b_err'].to_numpy(); ze = g['err'].to_numpy()
+    v = (a > 0) & (b > 0) & (imp > 0)
+    return a[v], b[v], imp[v], xe[v], ye[v], ze[v]
+
+
 def _plot_surface(grouped, mask_significance, popt, perr, r2, model_kind,
-                  save_path, show_discarded, show=False):
-    """Superficie di fit e punti binnati dell'intensità. Se show_discarded=False
-    compaiono solo i bin selezionati per il fit."""
-    plt.rcParams.update({
-        'font.size': 16,
-        'axes.titlesize': 22,
-        'axes.labelsize': 20,
-        'xtick.labelsize': 16,
-        'ytick.labelsize': 16,
-        'legend.fontsize': 15
-    })
-    a = grouped['a_mean'].to_numpy()
-    b = grouped['b_mean'].to_numpy()
-    impact = grouped['impact_mean'].to_numpy()
-    xerr = grouped['a_err'].to_numpy()
-    yerr = grouped['b_err'].to_numpy()
-    zerr = grouped['err'].to_numpy()
-
-    valid = (a > 0) & (b > 0) & (impact > 0)
-    a, b, impact = a[valid], b[valid], impact[valid]
-    mask = mask_significance.loc[grouped.index][valid].to_numpy()
-    xerr, yerr, zerr = xerr[valid], yerr[valid], zerr[valid]
-
-    log_a = np.log10(a)
-    log_b = np.log10(b)
-    log_impact = np.log10(impact)
-
+                  save_path, show_discarded, show=False, rebinned=None):
+    plt.rcParams.update({'font.size': 16, 'axes.titlesize': 22, 'axes.labelsize': 20,
+                         'xtick.labelsize': 16, 'ytick.labelsize': 16, 'legend.fontsize': 15})
     ln10 = np.log(10)
-    log_xerr = xerr / (a * ln10)
-    log_yerr = yerr / (b * ln10)
-    log_zerr = zerr / (impact * ln10)
 
-    # Calcolo di SSE e MSE sui logaritmi limitatamente ai punti selezionati (usati per il fit)
-    sel = mask
-    n_bins = int(np.sum(sel))
+    sel_group = rebinned if rebinned is not None else grouped[mask_significance.loc[grouped.index]]
+    un_group = grouped[~mask_significance.loc[grouped.index]]
+
+    def logs(g):
+        a, b, imp, xe, ye, ze = _arrays(g)
+        return (np.log10(a), np.log10(b), np.log10(imp),
+                xe / (a * ln10), ye / (b * ln10), ze / (imp * ln10))
+
+    la, lb, li, lxe, lye, lze = logs(sel_group)
+    ua, ub, ui, uxe, uye, uze = logs(un_group)
+    n_bins = len(la)
+
     if model_kind == 'linear':
-        log_pred_sel = popt[0] + popt[1] * log_a[sel] + popt[2] * log_b[sel]
+        pred = popt[0] + popt[1] * la + popt[2] * lb
     elif model_kind == 'quadratic':
-        log_pred_sel = (popt[0] + popt[1] * log_a[sel] + popt[2] * log_b[sel]
-                        + popt[3] * log_a[sel]**2 + popt[4] * log_b[sel]**2 + popt[5] * log_a[sel] * log_b[sel])
+        pred = (popt[0] + popt[1] * la + popt[2] * lb
+                + popt[3] * la**2 + popt[4] * lb**2 + popt[5] * la * lb)
     else:
-        log_pred_sel = np.log10(popt[0] * (10**log_a[sel])**popt[1] * (10**log_b[sel])**popt[2])
+        pred = np.log10(popt[0] * (10**la)**popt[1] * (10**lb)**popt[2])
+    sse = np.sum((li - pred)**2)
+    mse = np.mean((li - pred)**2)
 
-    sse = np.sum((log_impact[sel] - log_pred_sel)**2)
-    mse = np.mean((log_impact[sel] - log_pred_sel)**2)
-
-    # range della superficie: tutti i punti nel plot completo, solo i selezionati altrimenti
-    ref = np.ones_like(mask, dtype=bool) if show_discarded else mask
-    a_s, b_s = np.meshgrid(np.linspace(log_a[ref].min(), log_a[ref].max(), 40),
-                           np.linspace(log_b[ref].min(), log_b[ref].max(), 40))
-
+    ref_a = np.concatenate([la, ua]) if show_discarded else la
+    ref_b = np.concatenate([lb, ub]) if show_discarded else lb
+    a_s, b_s = np.meshgrid(np.linspace(ref_a.min(), ref_a.max(), 40),
+                           np.linspace(ref_b.min(), ref_b.max(), 40))
     if model_kind == 'linear':
         z_s = popt[0] + popt[1] * a_s + popt[2] * b_s
     elif model_kind == 'quadratic':
         z_s = (popt[0] + popt[1] * a_s + popt[2] * b_s
                + popt[3] * a_s**2 + popt[4] * b_s**2 + popt[5] * a_s * b_s)
     else:
-        z_s_orig = popt[0] * ((10**a_s) ** popt[1]) * ((10**b_s) ** popt[2])
-        z_s = np.log10(np.clip(z_s_orig, 1e-12, None))
+        z_s = np.log10(np.clip(popt[0] * ((10**a_s) ** popt[1]) * ((10**b_s) ** popt[2]), 1e-12, None))
 
     fig = plt.figure(figsize=(10, 8))
     ax = fig.add_subplot(111, projection='3d')
 
-    unsel = ~mask
-
-    # Punti non selezionati (grigi e trasparenti)
-    if show_discarded and np.any(unsel):
-        ax.scatter(log_a[unsel], log_b[unsel], log_impact[unsel],
-                   s=15, color='gray', alpha=0.25, label='Discarded')
-        ax.errorbar(log_a[unsel], log_b[unsel], log_impact[unsel],
-                    zerr=log_zerr[unsel], xerr=log_xerr[unsel], yerr=log_yerr[unsel],
+    if show_discarded and len(ua):
+        ax.scatter(ua, ub, ui, s=15, color='gray', alpha=0.25, label='Discarded')
+        ax.errorbar(ua, ub, ui, zerr=uze, xerr=uxe, yerr=uye,
                     fmt='none', ecolor='gray', elinewidth=0.5, alpha=0.15)
 
-    # Punti selezionati (usati per il fit)
-    ax.scatter(log_a[sel], log_b[sel], log_impact[sel],
-               s=30, color='tab:blue', alpha=0.9, edgecolors='k', linewidth=0.3, label='Selected')
-    ax.errorbar(log_a[sel], log_b[sel], log_impact[sel],
-                zerr=log_zerr[sel], xerr=log_xerr[sel], yerr=log_yerr[sel],
+    ax.scatter(la, lb, li, s=30, color='tab:blue', alpha=0.9, edgecolors='k', linewidth=0.3,
+               label='Selected (rebinned)' if rebinned is not None else 'Selected')
+    ax.errorbar(la, lb, li, zerr=lze, xerr=lxe, yerr=lye,
                 fmt='none', ecolor='tab:blue', elinewidth=1, alpha=0.7)
 
     ax.plot_surface(a_s, b_s, z_s, cmap='gray', alpha=0.4, edgecolor='none', rstride=1, cstride=1)
-
     ax.set_xlabel(r'$log_{10}(V/V_D)$', labelpad=10)
     ax.set_ylabel(r'$log_{10}(V/V_P)$', labelpad=10)
     ax.set_zlabel(r'$log_{10}(I)$', labelpad=20)
@@ -271,10 +283,10 @@ def _plot_surface(grouped, mask_significance, popt, perr, r2, model_kind,
 
     handles, _ = ax.get_legend_handles_labels()
     handles.append(Patch(facecolor='gray', alpha=0.4, label='Best-fit surface'))
-    handles.append(Patch(facecolor='none', edgecolor='none', label=fit_label(popt, perr, r2, sse, mse, n_bins, model_kind)))
+    handles.append(Patch(facecolor='none', edgecolor='none',
+                         label=fit_label(popt, perr, r2, sse, mse, n_bins, model_kind)))
     legend = ax.legend(handles=handles, loc='upper left')
     legend.set_zorder(100)
-
     ax.tick_params(axis='z', pad=10)
 
     plt.tight_layout()
@@ -283,17 +295,16 @@ def _plot_surface(grouped, mask_significance, popt, perr, r2, model_kind,
         plt.show()
     plt.close()
 
+
 def plot_fit_surface(grouped, mask_significance, popt, perr, r2, model_kind='linear',
-                     save_path='images\\part_rate\\part_rate_fit.png'):
-    """Figura 1: superficie di fit con bin selezionati e scartati."""
+                     save_path='images\\part_rate\\part_rate_fit.png', rebinned=None):
     _plot_surface(grouped, mask_significance, popt, perr, r2, model_kind, save_path,
-                  show_discarded=True, show=True)
+                  show_discarded=True, show=True, rebinned=rebinned)
 
 def plot_fit_surface_selected(grouped, mask_significance, popt, perr, r2, model_kind='linear',
-                              save_path='images\\part_rate\\part_rate_fit_selected.png'):
-    """Figura 1b: superficie di fit con i soli bin selezionati per il fit."""
+                              save_path='images\\part_rate\\part_rate_fit_selected.png', rebinned=None):
     _plot_surface(grouped, mask_significance, popt, perr, r2, model_kind, save_path,
-                  show_discarded=False, show=True)
+                  show_discarded=False, show=True, rebinned=rebinned)
 
 def plot_count_bars(grouped, mask_significance, save_path='images\\part_rate\\part_rate_counts.png'):
     plt.rcParams.update({
@@ -362,6 +373,131 @@ def plot_count_bars(grouped, mask_significance, save_path='images\\part_rate\\pa
 
     plt.tight_layout()
     plt.savefig(save_path, dpi=300, bbox_inches='tight', pad_inches=0.5)
+    plt.close()
+
+def _load_participation_df(dir_path, path, min_nb_child=1):
+    if os.path.exists(os.path.join(dir_path, path + '_' + str(min_nb_child) + '.csv')):
+        data_path = os.path.join(dir_path, path + '_' + str(min_nb_child) + '.csv')
+    else:
+        data_path = os.path.join(dir_path, path + '.csv')
+    meta = pd.read_csv(data_path, sep=',', parse_dates=['BeginTime', 'EndTime'])
+    meta = meta[meta['MetaVolume'] > 0]
+    df = meta[['MetaVolume', 'DailyVolume', 'TradedVolume', 'NbChild', 'MetaImpact']].copy()
+    df = df[df['NbChild'] > min_nb_child]
+    df['ParticipationRate'] = df['MetaVolume'] / df['TradedVolume']
+    df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=['ParticipationRate'])
+    return df[df['ParticipationRate'] > 0]
+
+
+def _process_and_fit(sub_df, n_bins=51):
+    """Binning log in Q + fit ODR I = c Q^slope sui bin più popolati. Ritorna (punti, fit)."""
+    bins = np.logspace(np.log10(sub_df['MetaVolume'].min()), np.log10(sub_df['MetaVolume'].max()), n_bins)
+    d = sub_df.copy()
+    d['bin'] = pd.cut(d['MetaVolume'], bins=bins, include_lowest=True)
+    g = d.groupby('bin', observed=True).agg({'MetaVolume': ['mean', 'std', 'count'],
+                                             'MetaImpact': ['mean', 'std']}).dropna()
+    g.columns = ['Q_mean', 'Q_std', 'sample_count', 'I_mean', 'I_std']
+    g = g[(g['Q_mean'] > 0) & (g['I_mean'] > 0)]
+    if g.empty:
+        return None, None
+    pts = (g['Q_mean'].values, g['I_mean'].values)
+
+    gf = g[g['sample_count'] > 0.5 * g['sample_count'].max()]
+    if len(gf) <= 2:
+        return pts, None
+    x, y, c = gf['Q_mean'].values, gf['I_mean'].values, gf['sample_count'].values
+    x_sem = np.where(c > 1, gf['Q_std'].values / np.sqrt(c), 1e-8)
+    y_sem = np.where(c > 1, gf['I_std'].values / np.sqrt(c), 1e-8)
+    lx, ly = np.log10(x), np.log10(y)
+    out = ODR(RealData(lx, ly, sx=np.maximum(x_sem / (x * np.log(10)), 1e-6),
+                       sy=np.maximum(y_sem / (y * np.log(10)), 1e-6)),
+              Model(lambda p, t: p[0] * t + p[1]), beta0=[1.0, 0.0]).run()
+    slope, intercept = out.beta
+    r2 = 1 - np.sum((ly - (slope * lx + intercept))**2) / np.sum((ly - ly.mean())**2)
+    xf = np.logspace(np.log10(x.min()), np.log10(x.max()), 100)
+    return pts, (xf, 10**intercept * xf**slope, slope, out.sd_beta[0], r2)
+
+
+def plot_impact_volume_by_fractions(dir_path, path, edges=None, min_nb_child=1, min_points=100,
+                                    save_path='images/part_rate/impact_volume_fractions.png',
+                                    dist_save_path=None):
+    """
+    Come plot_impact_volume_by_deciles, ma i gruppi sono fasce FISSE di participation rate
+    (default [0.0, 0.1, ..., 1.0]) invece di quantili: ogni fascia può avere un numero diverso
+    di metaordini. Le fasce con meno di `min_points` metaordini vengono saltate.
+    """
+    plt.rcParams.update({'font.size': 12, 'axes.titlesize': 18, 'axes.labelsize': 16,
+                         'xtick.labelsize': 12, 'ytick.labelsize': 12, 'legend.fontsize': 11})
+    edges = np.linspace(0.0, 1.0, 11) if edges is None else np.asarray(edges, dtype=float)
+
+    df = _load_participation_df(dir_path, path, min_nb_child)
+    if df.empty:
+        print("Nessun dato valido disponibile.")
+        return
+    pr = df['ParticipationRate'].to_numpy()
+    cmap = plt.get_cmap('tab10', len(edges) - 1)
+
+    if dist_save_path is None:
+        dist_save_path = save_path.replace('impact_volume_fractions', 'part_rate_fractions_dist')
+
+    # distribuzione del participation rate con le fasce evidenziate
+    fig_d, ax_d = plt.subplots(figsize=(10, 6))
+    ax_d.hist(pr, bins=np.linspace(0, max(1.0, pr.max()), 101), color='lightgray',
+              edgecolor='black', linewidth=0.5)
+    for i in range(len(edges) - 1):
+        ax_d.axvspan(edges[i], edges[i + 1], color=cmap(i), alpha=0.2,
+                     label=f'({edges[i]:.2g}, {edges[i + 1]:.2g}]')
+        ax_d.axvline(edges[i], color=cmap(i), linestyle='--', linewidth=1)
+    ax_d.set_yscale('log')
+    ax_d.set_xlabel(r'$\phi = V / V_P$')
+    ax_d.set_ylabel('Count')
+    ax_d.grid(True, which='both', ls='--', alpha=0.3)
+    ax_d.legend(loc='upper left', bbox_to_anchor=(1.02, 1), frameon=True)
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(dist_save_path), exist_ok=True)
+    fig_d.savefig(dist_save_path, dpi=300, bbox_inches='tight')
+    plt.close(fig_d)
+
+    fig, ax1 = plt.subplots(figsize=(11, 7))
+    for i in range(len(edges) - 1):
+        lo, hi = edges[i], edges[i + 1]
+        in_bin = (pr > lo) & (pr <= hi)          # la prima fascia ha già pr > 0
+        sub = df[in_bin]
+        if len(sub) < min_points:
+            print(f'Fascia ({lo:.2g}, {hi:.2g}]: {len(sub)} metaordini, saltata')
+            continue
+        pts, fit = _process_and_fit(sub)
+        if pts is None:
+            continue
+        ax1.plot(pts[0], pts[1], linestyle='', marker='o', markersize=3.5, color=cmap(i))
+        label = f'F{i + 1}'
+        if fit is not None:
+            xf, yf, slope, slope_err, r2 = fit
+            ax1.plot(xf, yf, linestyle='--', linewidth=1.2, color=cmap(i),
+                     label=f"{label}: ${slope:.3f} \\pm {slope_err:.3f}$ ($R^2={r2:.2f}$)")
+        else:
+            ax1.plot([], [], color=cmap(i), label=label)
+
+    pts_all, fit_all = _process_and_fit(df)
+    if pts_all is not None:
+        ax1.plot(pts_all[0], pts_all[1], linestyle='', marker='o', markersize=5, color='black')
+        if fit_all is not None:
+            xf, yf, s, se, _ = fit_all
+            ax1.plot(xf, yf, '-', linewidth=2.5, color='black', label=f"All Data ${s:.3f} \\pm {se:.3f}$")
+
+    x_ref = np.logspace(-6, -2, 100)
+    ax1.plot(x_ref, x_ref**0.5, '-', color='black', linewidth=1.2, label=r'$\sqrt{Q}$')
+
+    ax1.set_xscale('log'); ax1.set_yscale('log')
+    ax1.set_xlabel(r'$Q$'); ax1.set_ylabel(r'$I$')
+    ax1.grid(True, which="both", ls="-", alpha=0.2)
+    ax1.legend(loc='upper left', bbox_to_anchor=(1.02, 1), frameon=True)
+    ax1.set_xlim([1e-6, 1e-2]); ax1.set_ylim([1e-3, 1e-1])
+
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    plt.savefig(save_path, dpi=300, bbox_inches='tight')
+    print(f"Grafico salvato in: {save_path}")
     plt.close()
 
 def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1, 
@@ -573,9 +709,60 @@ def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1,
     print(f"Grafico salvato in: {save_path}")
     plt.close()
 
+
+def fit_and_report(g, model_kind, title):
+    """Fit ODR sui bin di `g` (con impact_mean > 0) e stampa parametri, R2, SSE, MSE.
+    Ritorna (popt, perr, r2)."""
+    g = g[g['impact_mean'] > 0]
+    a_f = g['a_mean'].to_numpy()
+    b_f = g['b_mean'].to_numpy()
+    i_f = g['impact_mean'].to_numpy()
+    xerr_f = g['a_err'].to_numpy()
+    yerr_f = g['b_err'].to_numpy()
+    zerr_f = g['err'].to_numpy()
+
+    popt, perr, r2 = odr_regression(a_f, b_f, i_f, zerr_f, xerr_f, yerr_f, model_kind=model_kind)
+
+    # SSE e MSE in scala log
+    log_a_f = np.log10(a_f)
+    log_b_f = np.log10(b_f)
+    log_i_f = np.log10(i_f)
+    if model_kind == 'linear':
+        log_pred_f = popt[0] + popt[1] * log_a_f + popt[2] * log_b_f
+    elif model_kind == 'quadratic':
+        log_pred_f = (popt[0] + popt[1] * log_a_f + popt[2] * log_b_f
+                      + popt[3] * log_a_f**2 + popt[4] * log_b_f**2 + popt[5] * log_a_f * log_b_f)
+    else:
+        log_pred_f = np.log10(popt[0] * (10**log_a_f)**popt[1] * (10**log_b_f)**popt[2])
+    sse_val = np.sum((log_i_f - log_pred_f)**2)
+    mse_val = np.mean((log_i_f - log_pred_f)**2)
+
+    print(f'\n=== {title} ===')
+    if model_kind == 'linear':
+        logY_val, delta_val, alpha_val = popt
+        logY_err, delta_err, alpha_err = perr
+        Y_val = 10**logY_val
+        Y_err = Y_val * np.log(10) * logY_err
+        print(f'log10(Y) = {logY_val:.6g} +/- {logY_err:.3g} (Y = {Y_val:.6g} +/- {Y_err:.3g})')
+        print(f'delta = {delta_val:.6g} +/- {delta_err:.3g}')
+        print(f'alpha = {alpha_val:.6g} +/- {alpha_err:.3g}')
+    elif model_kind == 'quadratic':
+        for name, val, err in zip(('c', 'b_u', 'b_v', 'c_uu', 'c_vv', 'c_uv'), popt, perr):
+            print(f'{name} = {val:.6g} +/- {err:.3g}')
+    else:
+        for name, val, err in zip(('Y', 'delta', 'alpha'), popt, perr):
+            print(f'{name}={val:.6g} +/- {err:.3g}')
+
+    print(f'R2 (log scale)={r2:.2g}')
+    print(f'SSE (log scale)={sse_val:.2g}')
+    print(f'MSE (log scale)={mse_val:.2g}')
+    print(f'Number of bins={len(a_f)}')
+    return popt, perr, r2
+
+
 if __name__ == '__main__':
-    model = ''
-    #model = 'lmf_emp_tim_param_0.3'
+    #model = ''
+    model = 'lmf_mix_emp_tim_param_0.3'
     #model = 'tim_param_0.3'
     #model = 'lmf_emp_tim_0.0'
     #model = 'tim_0.0'
@@ -588,7 +775,7 @@ if __name__ == '__main__':
     exp = '2.0'
     pareto_exp = 1.5
 
-    algorithm = 'maitrier'
+    algorithm = 'lmf'
 
     if algorithm == 'maitrier':
         if kind == 'uniform':
@@ -598,11 +785,11 @@ if __name__ == '__main__':
     elif algorithm == 'lmf':
         conf = 'lmf'
 
-    conf = 's_mcmc_K300_1.5_L5'
+    #conf = 's_mcmc_K100_1.5_B0.001'
 
     print(conf, model)
 
-    THRESHOLD = 0.1
+    THRESHOLD = 0.01
 
     path = 'meta_' + conf
     PATH = f'meta_{conf}.csv'
@@ -618,63 +805,32 @@ if __name__ == '__main__':
     df_res['a'] = df_res['MetaVolume']
     df_res['b'] = df_res['MetaVolume'] / df_res['TradedVolume']
 
+    REBIN_BINS = 31        # n. di edge della nuova griglia (sul solo range selezionato)
+    REBIN_MIN_COUNT = 5    # n. minimo di campioni per tenere un bin ribinnato
+
     grouped, mask_significance = compute_binned_stats(df_res, n_bins=51, sample_threshold_pct=THRESHOLD)
-    selected = grouped.loc[mask_significance]
-    a_f = selected['a_mean'].to_numpy()
-    b_f = selected['b_mean'].to_numpy()
-    i_f = selected['impact_mean'].to_numpy()
-    xerr_f = selected['a_err'].to_numpy()
-    yerr_f = selected['b_err'].to_numpy()
-    zerr_f = selected['err'].to_numpy()
+    rebinned, _ = rebin_selected(df_res, grouped, mask_significance,
+                                 n_bins_orig=51, n_rebin=REBIN_BINS, min_count=REBIN_MIN_COUNT)
+    selected = grouped[mask_significance]          # bin originali selezionati (prima del rebinning)
 
     prefix = f'{model}_' if model != '' else ''
 
     os.makedirs(f'images\\part_rate\\{prefix}{conf}', exist_ok=True)
 
     plot_histogram_2d(df_res, save_path=f'images\\part_rate\\{prefix}{conf}\\hist.png')
-    popt, perr, r2 = odr_regression(a_f, b_f, i_f, zerr_f, xerr_f, yerr_f, model_kind=MODEL_KIND)
-    
-    # Calcolo aggiuntivo di SSE e MSE a terminale
-    log_a_f = np.log10(a_f)
-    log_b_f = np.log10(b_f)
-    log_i_f = np.log10(i_f)
-    if MODEL_KIND == 'linear':
-        log_pred_f = popt[0] + popt[1] * log_a_f + popt[2] * log_b_f
-    elif MODEL_KIND == 'quadratic':
-        log_pred_f = (popt[0] + popt[1] * log_a_f + popt[2] * log_b_f
-                      + popt[3] * log_a_f**2 + popt[4] * log_b_f**2 + popt[5] * log_a_f * log_b_f)
-    else:
-        log_pred_f = np.log10(popt[0] * (10**log_a_f)**popt[1] * (10**log_b_f)**popt[2])
-    sse_val = np.sum((log_i_f - log_pred_f)**2)
-    mse_val = np.mean((log_i_f - log_pred_f)**2)
 
-    if MODEL_KIND == 'linear':
-        logY_val, delta_val, alpha_val = popt
-        logY_err, delta_err, alpha_err = perr
-        Y_val = 10**logY_val
-        Y_err = Y_val * np.log(10) * logY_err  
-        print(f'log10(Y) = {logY_val:.6g} +/- {logY_err:.3g} (Y = {Y_val:.6g} +/- {Y_err:.3g})')
-        print(f'delta = {delta_val:.6g} +/- {delta_err:.3g}')
-        print(f'alpha = {alpha_val:.6g} +/- {alpha_err:.3g}')
-    elif MODEL_KIND == 'quadratic':
-        for name, val, err in zip(('c', 'b_u', 'b_v', 'c_uu', 'c_vv', 'c_uv'), popt, perr):
-            print(f'{name} = {val:.6g} +/- {err:.3g}')
-    else:
-        for name, val, err in zip(('Y', 'delta', 'alpha'), popt, perr):
-            print(f'{name}={val:.6g} +/- {err:.3g}')
-            
-    print(f'R2 (log scale)={r2:.2g}')
-    print(f'SSE (log scale)={sse_val:.2g}')
-    print(f'MSE (log scale)={mse_val:.2g}')
-    print(f'Number of bins={len(a_f)}')
+    # Fit 1: sui bin originali selezionati  -> fit.png
+    popt, perr, r2 = fit_and_report(selected, MODEL_KIND, 'Fit sui bin selezionati (prima del rebinning)')
+    # Fit 2: RIFATTO sui punti ribinnati    -> fit_selected.png
+    popt_r, perr_r, r2_r = fit_and_report(rebinned, MODEL_KIND, 'Fit sui punti ribinnati')
 
-    # Figura 1: Superficie di fit e punti dell'intensità
+    # Figura 1: Superficie di fit (bin originali) e punti scartati
     plot_fit_surface(grouped, mask_significance, popt, perr, r2, model_kind=MODEL_KIND,
                      save_path=f'images\\part_rate\\{prefix}{conf}\\fit.png')
 
-    # Figura 1b: stessa superficie, solo bin selezionati
-    plot_fit_surface_selected(grouped, mask_significance, popt, perr, r2, model_kind=MODEL_KIND,
-                              save_path=f'images\\part_rate\\{prefix}{conf}\\fit_selected.png')
+    # Figura 1b: superficie del fit rifatto sui soli punti ribinnati
+    plot_fit_surface_selected(grouped, mask_significance, popt_r, perr_r, r2_r, model_kind=MODEL_KIND,
+                              save_path=f'images\\part_rate\\{prefix}{conf}\\fit_selected.png', rebinned=rebinned)
 
     # Figura 2: Istogramma 3D dei conteggi con colore basato sull'intensità
     plot_count_bars(grouped, mask_significance, save_path=f'images\\part_rate\\{prefix}{conf}\\counts.png')
@@ -686,4 +842,12 @@ if __name__ == '__main__':
         min_nb_child=1,
         save_path=f'images/part_rate/{prefix}{conf}/impact_volume_deciles.png',
         dist_save_path=f'images/part_rate/{prefix}{conf}/deciles_dist.png'
+    )
+
+    plot_impact_volume_by_fractions(
+        dir_path=dir_path, path=path,
+        edges=np.linspace(0.0, 1.0, 11),        # [0.0, 0.1, ..., 1.0]
+        min_nb_child=1,
+        save_path=f'images/part_rate/{prefix}{conf}/impact_volume_fractions.png',
+        dist_save_path=f'images/part_rate/{prefix}{conf}/fractions_dist.png'
     )

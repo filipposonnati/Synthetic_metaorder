@@ -29,7 +29,7 @@ PAIRS = [
     ('lmf_emp_tim_param_0.3', 'meta_lmf'),
     #('lmf_emp_tim_0.3', 'meta_s_3_hmmP6_1.5'),
     ('lmf_emp_tim_param_0.3', 'meta_s_mcmc_K300_1.5'),
-    ('',                'meta_s_mcmc_K300_1.5_L50'),
+    ('',                'meta_s_mcmc_K300_1.5_L5'),
     #('',                'meta_s_3_hmmP6_1.5'),
 ]
 LABELS = None                  # None = "model | conf"; oppure lista di etichette della stessa lunghezza di PAIRS
