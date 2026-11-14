@@ -2,34 +2,6 @@
 lmf_synthetic_market.py
 =======================
 Simulatore di mercato sintetico, giorno per giorno.
-
-PIPELINE
---------
-  1. SEGNI   - Long Memory Flow (lmf.simulate_lmf / simulate_lmf_lambda)
-               + id del metaordine LMF di ogni trade (salvato come 5a colonna)
-  2. VOLUMI  - senza segno, campionati con volumes_generation:
-                 'empirical' : bootstrap dai volumi reali del giorno
-                 'mem_acd'   : modello MEM/ACD gia' calibrato (models/mem_<dist>_<p>_<q>)
-                 'log_ar'    : AR(p) sui log-volumi gia' calibrato (models/logar_<p>)
-  3. PREZZI  - modello gia' calibrato e salvato, applicato ai volumi con segno
-               v_t = sign_t * volume_t:
-                 'tim'       : tim.py        (models/tim_<delta>_<p>), r semplici
-                 'tim_parametric' : tim_parametric.py  (models/tim_parametric_<delta>_<p>), log-rendimenti
-
-I modelli NON vengono ricalibrati: si caricano i model.npz prodotti dagli script di fit.
-I timestamp dell'output sono quelli reali del giorno; segni, volumi e prezzi sono sintetici.
-La lunghezza di ogni giorno e' quella del giorno reale. Per dare ai kernel di impatto
-(p volumi precedenti) una storia coerente, si generano n_trades + p trade e i primi p
-fanno da initial_v (poi scartati dall'output).
-
-FORMATO OUTPUT (CSV senza header)
----------------------------------
-  tempo [s], prezzo, volume, segno [, id metaordine LMF]
-
-L'id del metaordine e' presente solo se save_meta_ids=True (default). Gli id sono
-progressivi e validi all'interno di ciascun giorno (ripartono da 0 ogni giorno);
-i trade di rumore (p_trade_random) hanno id = -1. Poiche' i primi p trade vengono
-scartati, il primo metaordine del giorno puo' risultare troncato.
 """
 
 import sys
@@ -51,10 +23,6 @@ import pandas as pd
 DEFAULT_DATA_DIR = Path("..") / "database" / "data"
 
 
-# ---------------------------------------------------------------------------
-# I/O (CSV senza header: tempo [s], prezzo, volume, segno [, id metaordine])
-# ---------------------------------------------------------------------------
-
 def open_real_data(filename, data_dir=DEFAULT_DATA_DIR):
     """Legge un giorno reale. Ritorna (timestamps, prices, volumes, signs)."""
     df = pd.read_csv(Path(data_dir) / filename, header=None)
@@ -62,9 +30,8 @@ def open_real_data(filename, data_dir=DEFAULT_DATA_DIR):
             np.abs(df[2].to_numpy(dtype=float)), df[3].to_numpy(dtype=float))
 
 
-def save_simulated_data(path, timestamps, prices, volumes, signs, meta_ids=None):
-    """Salva un giorno sintetico nello stesso formato dei dati reali.
-    Se meta_ids non e' None viene aggiunta una quinta colonna con l'id del metaordine LMF."""
+def save_simulated_data(path, timestamps, prices, volumes, signs, meta_ids=None, origins=None):
+    """Salva un giorno sintetico nello stesso formato dei dati reali."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     cols = {0: np.asarray(timestamps, dtype=float),
@@ -73,6 +40,8 @@ def save_simulated_data(path, timestamps, prices, volumes, signs, meta_ids=None)
             3: np.asarray(signs).astype(int)}
     if meta_ids is not None:
         cols[4] = np.asarray(meta_ids).astype(np.int64)
+    if origins is not None:
+        cols[5] = np.asarray(origins).astype(np.int8)
     pd.DataFrame(cols).to_csv(path, header=False, index=False)
 
 
@@ -80,20 +49,14 @@ DEFAULT_OUT_DIR = Path("..") / "database" / "data_synthetic"
 MODELS_DIR = Path("..") / "models"
 
 
-# ---------------------------------------------------------------------------
-# CARICAMENTO MODELLI SALVATI
-# ---------------------------------------------------------------------------
-
 def _load(path, loader, what):
     path = Path(path)
     if not path.exists():
-        raise FileNotFoundError(f"modello {what} non trovato: {path} "
-                                f"(eseguire prima lo script di fit corrispondente)")
+        raise FileNotFoundError(f"modello {what} non trovato: {path}")
     return loader(path)
 
 
 def load_volume_model(volume_model, models_dir, p_ar, mem_p, mem_q, mem_dist):
-    """Ritorna i parametri del modello di volumi salvato (None per 'empirical')."""
     if volume_model in ("empirical", "normal_abs"):
         return None
     if volume_model == "log_ar":
@@ -106,7 +69,6 @@ def load_volume_model(volume_model, models_dir, p_ar, mem_p, mem_q, mem_dist):
 
 
 def load_price_model(price_model, models_dir, delta, p_price):
-    """Ritorna il modello dei prezzi salvato."""
     if price_model == "tim":
         name = f"tim_{delta}_{p_price}"
         return _load(Path(models_dir) / name / "model.npz", tim.load_impact_model, name)
@@ -116,27 +78,20 @@ def load_price_model(price_model, models_dir, delta, p_price):
     raise ValueError(f"price_model sconosciuto: {price_model!r}")
 
 
-# ---------------------------------------------------------------------------
-# LAYER 1 - SEGNI (+ id dei metaordini LMF)
-# ---------------------------------------------------------------------------
-
 def generate_signs(n_steps, lmf_mode, alpha, n_traders, lambda_lmf, mixture_params):
-    """Ritorna (signs, meta_ids): segni (+1/-1) e id del metaordine LMF di ogni trade
-    (-1 per i trade di rumore)."""
+    origins = None
     if lmf_mode == 'n':
         signs, meta_ids = simulate_lmf(alpha, n_traders, n_steps, return_meta_ids=True)
     elif lmf_mode == 'lambda':
         signs, _, _, meta_ids = simulate_lmf_lambda(alpha, lambda_lmf, n_steps, return_meta_ids=True)
     elif lmf_mode == 'mixture':
-        signs, meta_ids = simulate_lmf_mixture(n_steps=n_steps, **mixture_params)
+        signs, meta_ids, origins = simulate_lmf_mixture(n_steps=n_steps, **mixture_params)
     else:
         raise ValueError("ERRORE nella generazione dei segni.")
-    return np.asarray(signs, dtype=float), np.asarray(meta_ids, dtype=np.int64)
+    return (np.asarray(signs, dtype=float), 
+            np.asarray(meta_ids, dtype=np.int64), 
+            np.asarray(origins, dtype=np.int8) if origins is not None else None)
 
-
-# ---------------------------------------------------------------------------
-# LAYER 2 - VOLUMI (senza segno)
-# ---------------------------------------------------------------------------
 
 def generate_volumes(n_steps, volumes_real, volume_model, volume_params, rng, signed_real):
     if volume_model == "empirical":
@@ -148,18 +103,12 @@ def generate_volumes(n_steps, volumes_real, volume_model, volume_params, rng, si
     if volume_model == "normal_abs":
         if signed_real is None:
             raise ValueError("normal_abs richiede i volumi reali con segno del giorno")
-        params = vg.fit_normal_signed_volume(signed_real)      # fit sul giorno
+        params = vg.fit_normal_signed_volume(signed_real)
         return vg.simulate_normal_abs_volume(params, n_steps, rng)
     raise ValueError(f"volume_model sconosciuto: {volume_model!r}")
 
 
-# ---------------------------------------------------------------------------
-# LAYER 3 - PREZZI
-# ---------------------------------------------------------------------------
-
 def _tim_parametric_prices(rm, sim_v, initial_v, P0, rng, bootstrap):
-    """Prezzi dal TIM parametrico dati i volumi con segno (stessa logica di
-    tim_parametric.tim_parametric_simulate, ma con volumi esterni)."""
     p = rm["p"]
     n = len(sim_v)
     K = tim_parametric.return_kernel(rm["beta"], rm["kernel_L"])
@@ -175,7 +124,6 @@ def _tim_parametric_prices(rm, sim_v, initial_v, P0, rng, bootstrap):
 
 
 def generate_prices(price_model, price_params, sim_v, initial_v, P0, rng, bootstrap=True):
-    """sim_v: volumi con segno (n_trades), initial_v: p volumi con segno precedenti."""
     if price_model == "tim":
         rm = price_params["return_model"]
         prices, _ = tim.return_simulate(rm, sim_v, initial_v, initial_price=P0,
@@ -188,55 +136,48 @@ def generate_prices(price_model, price_params, sim_v, initial_v, P0, rng, bootst
     raise ValueError(f"price_model sconosciuto: {price_model!r}")
 
 
-# ---------------------------------------------------------------------------
-# PIPELINE GIORNALIERA
-# ---------------------------------------------------------------------------
-
 def simulate_day(prices_real, volumes_real, signs_real, rng, lmf_mode, *,
                  alpha, n_traders, lambda_lmf,
                  volume_model, volume_params,
-                 price_model, price_params, mixture_params, bootstrap):
-    """Ritorna (prices, volumes, signs, meta_ids), tutti di lunghezza n_trades."""
-    n_trades = len(prices_real)
+                 price_model, price_params, mixture_params, bootstrap,
+                 length_multiplier=1.0):
+    """Ritorna (prices, volumes, signs, meta_ids, origins) con lunghezza scalata da length_multiplier."""
+    n_trades = int(len(prices_real) * length_multiplier)
     P0 = float(prices_real[0])
     p = int(price_params["p"])
     n_tot = n_trades + p
 
-    signs_all, ids_all = generate_signs(n_tot, lmf_mode, alpha, n_traders, lambda_lmf, mixture_params)
+    signs_all, ids_all, origins_all = generate_signs(n_tot, lmf_mode, alpha, n_traders, lambda_lmf, mixture_params)
     signed_real = np.abs(volumes_real) * signs_real
     vols_all = generate_volumes(n_tot, volumes_real, volume_model, volume_params, rng, signed_real=signed_real)
     signed_all = signs_all * vols_all
 
     initial_v, sim_v = signed_all[:p], signed_all[p:]
     prices = generate_prices(price_model, price_params, sim_v, initial_v, P0, rng, bootstrap=bootstrap)
-    return prices, vols_all[p:], signs_all[p:], ids_all[p:]
+    
+    origins_out = origins_all[p:] if origins_all is not None else None
+    return prices, vols_all[p:], signs_all[p:], ids_all[p:], origins_out
 
-
-# ---------------------------------------------------------------------------
-# ENTRY POINT
-# ---------------------------------------------------------------------------
 
 def run(data_dir=DEFAULT_DATA_DIR,
         out_dir=DEFAULT_OUT_DIR,
         models_dir=MODELS_DIR,
         lmf_mode='lambda',
-        # segni
         alpha=1.5,
         n_traders=None,
         lambda_lmf=0.3,
-        save_meta_ids=True,           # True: aggiunge la colonna con l'id del metaordine LMF
-        # volumi
-        volume_model="empirical",     # 'empirical' | 'mem_acd' | 'log_ar'
+        save_meta_ids=True,
+        volume_model="empirical",
         mem_dist="burr12",
         mem_p=1,
         mem_q=1,
-        ar_order=1000,                # p del modello logar_<p> salvato
-        # prezzi
-        price_model="tim",            # 'tim' | 'tim_parametric'
-        delta=0.0,                    # delta usato nel fit (nome della cartella del modello)
-        p_price=1000,                 # p usato nel fit (nome della cartella del modello)
+        ar_order=1000,
+        price_model="tim",
+        delta=0.0,
+        p_price=1000,
         mixture_params={},
-        bootstrap=True,               # shock dei rendimenti: bootstrap dei residui o gaussiani
+        bootstrap=True,
+        length_multiplier=1.0,        # <--- Parametro per incrementare la lunghezza
         pattern="*.csv",
         seed=42):
 
@@ -253,29 +194,39 @@ def run(data_dir=DEFAULT_DATA_DIR,
     if not files:
         raise FileNotFoundError(f"nessun file '{pattern}' in {data_dir}")
 
-    print(f"Simulazione giorno per giorno | segni=LMF | volumi={volume_model} | "
-          f"prezzi={price_model} (p={price_params['p']}, delta={price_params['delta']}) | "
-          f"meta_ids={'si' if save_meta_ids else 'no'}")
+    print(f"Simulazione giorno per giorno | multiplier={length_multiplier} | meta_ids={'si' if save_meta_ids else 'no'}")
 
     n_done = 0
     for f in files:
         timestamps, prices_real, volumes_real, signs_real = open_real_data(f.name, data_dir)
+        n_trades_target = int(len(prices_real) * length_multiplier)
 
         try:
-            prices, volumes, signs, meta_ids = simulate_day(
+            prices, volumes, signs, meta_ids, origins = simulate_day(
                 prices_real, volumes_real, signs_real, rng, lmf_mode,
                 alpha=alpha, n_traders=n_traders, lambda_lmf=lambda_lmf,
                 volume_model=volume_model, volume_params=volume_params,
                 price_model=price_model, price_params=price_params, mixture_params=mixture_params,
-                bootstrap=bootstrap)
+                bootstrap=bootstrap, length_multiplier=length_multiplier)
         except ValueError as e:
             print(f"  !! Giorno {f.name} saltato: {e}")
             continue
 
-        save_simulated_data(out_dir / f.name, timestamps, prices, volumes, signs,
-                            meta_ids=meta_ids if save_meta_ids else None)
+        # Rimappa i timestamp: gli n_trades_target trade restano dentro la finestra del giorno reale
+        if length_multiplier != 1.0 and len(timestamps) > 1:
+            x_old = np.arange(len(timestamps))
+            x_new = np.linspace(0, len(timestamps) - 1, n_trades_target)
+            timestamps = np.interp(x_new, x_old, timestamps)
+        elif len(timestamps) <= 1:
+            timestamps = np.full(n_trades_target, timestamps[0] if len(timestamps) else 0.0)
+
+        save_simulated_data(
+            out_dir / f.name, timestamps, prices, volumes, signs,
+            meta_ids=meta_ids if save_meta_ids else None,
+            origins=origins if (save_meta_ids and origins is not None) else None
+        )
         n_done += 1
-        print(f"  -> Giorno {f.name} completato.")
+        print(f"  -> Giorno {f.name} completato ({n_trades_target} trade).")
 
     print(f"\nSimulazione completata: {n_done}/{len(files)} giorni generati.")
 
@@ -283,19 +234,20 @@ def run(data_dir=DEFAULT_DATA_DIR,
 if __name__ == "__main__":
     run(
         data_dir=DEFAULT_DATA_DIR,
-        out_dir=Path("..") / "database" / "data_lmf_mix_emp_tim_param_0.3",
-        lmf_mode='mixture',         # 'n', 'lambda', 'mixture'
+        out_dir=Path("..") / "database" / "data_lmf_mix_emp_tim_param_0.3_10",
+        lmf_mode='mixture',
         alpha=1.5,
         n_traders=100,
         lambda_lmf=0.3,
         save_meta_ids=True,
-        volume_model="empirical",   # 'empirical' | 'mem_acd' | 'log_ar' | 'normal_abs'
-        price_model="tim_parametric",          # 'tim' | 'tim_parametric'
+        volume_model="empirical",
+        price_model="tim_parametric",
         delta=0.3,
         p_price=1000,
         mixture_params={"q": 0.5957439984764361, "n_fast": 2, "alpha_f": 3.259174707751758, "alpha_s": 1.5, 
                   "lam_s": 0.3022796427114943, "p_rand": 0.18893874278981876, "p_burst": 0.6862082662857913, 
                   "p_geom": 0.6},
         bootstrap=True,
+        length_multiplier=10.0,        # <--- Esempio: raddoppia i trade per ogni giorno simulato
         seed=42,
     )
