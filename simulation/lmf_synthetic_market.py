@@ -235,7 +235,7 @@ if __name__ == "__main__":
     run(
         data_dir=DEFAULT_DATA_DIR,
         out_dir=Path("..") / "database" / "data_lmf_mix_emp_tim_param_0.3_10",
-        lmf_mode='mixture',
+        lmf_mode='mixture', # 'n' | 'lambda' | 'mixture'
         alpha=1.5,
         n_traders=100,
         lambda_lmf=0.3,

@@ -8,13 +8,13 @@ from os import listdir
 import methods
 import gc
 
-#model = 'lmf_emp_tim_param_1.0'
+model = 'lmf_mix_emp_tim_param_0.3'
 #model = 'var_1000'
 #model = 'tim_0.0'
-model = 'nn'
-#model = 'iid_gaussian_tim_parametric_0.3_1000'
+model = 'gaussian_emp_tim_param_0.3'
+#model = 'iid_gaussian_tim_param_0.3'
 
-iterations = 10  # Added iterations variable with default value of 10
+iterations = 1  # Added iterations variable with default value of 10
 n_filter = 2
 
 data_dir = 'database\\data'

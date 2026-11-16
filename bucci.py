@@ -207,8 +207,15 @@ if __name__ == '__main__':
     plot_bucci(configurations, save_path=os.path.join('images', 'bucci', 'singular_model', f'{save_name}.png'))
     """
 
-    # Opzione 2: elenco esplicito, anche da cartelle diverse e con opzioni per set.
     """
+    # Opzione 2: elenco esplicito, anche da cartelle diverse e con opzioni per set.
+    configurations = [
+        BucciConfig(path='database/meta/meta_20_power_2.0.csv', label='real data 20 power 2.0'),
+        BucciConfig(path='database/meta/meta_20_uniform.csv', label='real data 20 uniform', marker='x'),
+    ]
+
+    plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f'maitrier.png'))
+
     configurations = [
         BucciConfig(path='database/meta/meta_20_power_2.0.csv', label='real data 20 power 2.0'),
         BucciConfig(path='database/meta_lmf_emp_tim_param_0.3/meta_20_power_2.0.csv', label='lmf emp tim param 0.3 20 power 2.0'),
@@ -218,7 +225,7 @@ if __name__ == '__main__':
         BucciConfig(path='database/meta_lmf_emp_tim_0.0/meta_20_uniform.csv', label='lmf emp tim 0.0 20 uniform', marker='x'),
     ]
 
-    plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f'maitrier.png'))
+    plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f'maitrier_comparison.png'))
     """
 
     """
@@ -241,6 +248,7 @@ if __name__ == '__main__':
     plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f'lmf_emp_tim_param_lmf.png'))
     """
 
+    """
     configurations = [
         BucciConfig(path='database/meta_lmf_emp_tim_param_0.3/meta_s_3_hmm_1.5.csv', label=r'$N = 3, \alpha = 1.5 $'),
         BucciConfig(path='database/meta_lmf_emp_tim_param_0.3/meta_s_2_hmm_1.5.csv', label=r'$N = 2, \alpha = 1.5 $'),
@@ -260,3 +268,23 @@ if __name__ == '__main__':
     ]
 
     plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f's_hmm.png'), xlim=(1e-2, 1.2), ylim=(4e-1, 2), show_hidden=False)
+    """
+
+    """
+    configurations = [
+            BucciConfig(path='database/meta_lmf_emp_tim_param_0.3/meta_lmf.csv', label=r'LMF'),
+            BucciConfig(path='database/meta_lmf_emp_tim_param_0.3/meta_s_mcmc_K300_1.5.csv', label=r'LMF Inverted'),
+    ]
+    
+    plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f'lmf_inversion.png'), xlim=(1e-2, 1.2), ylim=(4e-1, 2), show_hidden=False)
+    """
+
+    configurations = [
+        BucciConfig(path='database/meta/meta_20_power_2.0.csv', label='Maitrier 20 power 2.0', marker = 'x'),
+        BucciConfig(path='database/meta/meta_20_uniform.csv', label='Maitrier 20 uniform', marker='x'),
+        BucciConfig(path='database/meta/meta_s_lam0.3_hmmL_1.2.csv', label=r'S $\lambda = 0.3, \alpha = 1.2$'),
+        #BucciConfig(path='database/meta/meta_s_3_hmm_1.5.csv', label=r'S $N = 3, \alpha = 1.5 $'),
+        #BucciConfig(path='database/meta/meta_s_2_hmm_1.5.csv', label=r'S $N = 2, \alpha = 1.5 $'),
+    ]
+
+    plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f'comparison.png'), show_hidden=False)

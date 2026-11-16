@@ -10,7 +10,7 @@ import pandas as pd
 # Configurazione
 # ---------------------------------------------------------------------------
 BASE_DIR = Path('database')
-REAL_SUBDIR = 'meta_child_dist'
+REAL_SUBDIR = 'meta'
 
 plt.rcParams.update({
     'font.size': 12,
@@ -30,30 +30,36 @@ def build_filename(nb_traders: int, kind: str, exponent: float) -> str:
     return f"{nb_traders}_{kind}" if kind == 'uniform' else f"{nb_traders}_{kind}_{exponent}"
 
 def get_pdf_ccdf(data: np.ndarray, density = True):
-    """Calcola sia la PDF che la CCDF per dati interi, escludendo i valori con frequenza assoluta 1 o 2."""
-    bins = np.arange(1, max(data) + 2)
-    raw_counts, bin_edges = np.histogram(data, bins=bins)
-    counts, _ = np.histogram(data, bins=bins, density=density)
-    x_vals = bin_edges[:-1]
-    ccdf = np.cumsum(counts[::-1])[::-1]
+    """Calcola in modo corretto e rigoroso la PDF (PMF) e la CCDF empirica basandosi sui valori unici (metodo np.unique)."""
+    data = data[np.isfinite(data) & (data >= 1)]
+    if len(data) == 0:
+        return np.array([]), np.array([]), np.array([])
     
-    # Filtra per rimuovere i punti in cui la frequenza assoluta è 1 o 2 nella coda
-    mask = raw_counts > 2
-    return x_vals[mask], counts[mask], ccdf[mask]
+    # Calcolo dei valori unici e delle frequenze assolute
+    x_vals, counts = np.unique(data, return_counts=True)
+    
+    # CCDF empirica esatta: P(X >= x)
+    ccdf = counts[::-1].cumsum()[::-1] / len(data)
+    
+    # PDF / PMF discreta esatta
+    pdf = counts / len(data) if density else counts.astype(float)
+    
+    return x_vals, pdf, ccdf
 
 def load_data(results_dir: Path, nb_traders: int = None, kind: str = None, exponent: float = None, stem: str = None):
     """Carica i dati .npz dato un insieme di parametri o direttamente uno stem."""
     if stem is None:
         stem = build_filename(nb_traders, kind, exponent)
-    filepath = results_dir / f"realizations_{stem}.npz"
+    filepath = results_dir / f"meta_{stem}.csv"
 
     if not filepath.exists():
         raise FileNotFoundError(f"File non trovato: '{filepath}'")
 
-    archive = np.load(filepath)
-    iterations = int(archive['iterations'])
-    data = archive['data'].ravel()
-    print(f"[load] {filepath} | iter={iterations} | n={len(data):,}")
+    df = pd.read_csv(filepath)
+    col = 'NbChild' if 'NbChild' in df.columns else df.columns[-1]
+    data = df[col].values
+    iterations = 1
+    print(f"[load] {filepath} | n={len(data):,}")
     return iterations, data
 
 # ---------------------------------------------------------------------------
@@ -118,8 +124,8 @@ def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparis
             except FileNotFoundError as e:
                 print(f"[warn] {e}")
     else:
-        for f in sorted(dir_path.glob("realizations_*.npz")):
-            stem = f.stem.replace('realizations_', '')
+        for f in sorted(dir_path.glob("meta_*.csv")):
+            stem = f.stem.replace('meta_', '')
             all_data[stem] = load_data(dir_path, stem=stem)
 
     colors, markers = plt.cm.tab10.colors, ['o', 's', '^', 'D', 'v', 'P', 'X', '*']
@@ -203,91 +209,92 @@ def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparis
     plt.close()
 
 # ---------------------------------------------------------------------------
-# Griglia di confronto tra dati reali e simulazioni
+# Griglia di confronto tra dati reali e simulazioni (su un'unica riga)
 # ---------------------------------------------------------------------------
-def compare_all_distributions(base_dir: Path, real_subdir: str, configs: list[dict] = None, x_log=False) -> None:
-    real_dir = base_dir / real_subdir
-    sim_dirs = sorted([d for d in base_dir.iterdir() if d.is_dir() and d.name.startswith('meta_child_dist') and d != real_dir])
-
-    if not real_dir.exists():
-        raise FileNotFoundError(f"Directory reale '{real_dir}' non trovata.")
-    if not sim_dirs:
-        print("[compare] Nessuna variante simulata trovata.")
+def compare_all_distributions(base_dir: Path, real_config_list: list[dict] = None, sim_config_list: list[dict] = None, image_name: str = "compare_real_vs_simulated_custom", x_log=False) -> None:
+    """
+    Confronto basato su liste di configurazioni esplicite, plottate tutte insieme su un'unica riga di grafici (PDF e CCDF).
+    """
+    if not real_config_list and not sim_config_list:
+        print("[compare] Liste di configurazioni reali o simulate non fornite.")
         return
 
-    target_stems = [build_filename(c['nb_traders'], c['kind'], c['exponent']) for c in configs] if configs else None
+    # Variabile interna per definire la soglia di rumore: esclude gli n con frequenza assoluta <= a questo valore (es. 1 o 2 valori)
+    noise_threshold = 2
 
-    def _load_stems(directory: Path):
+    def _load_from_configs(config_list):
         loaded = {}
-        if target_stems:
-            for stem in target_stems:
-                f_path = directory / f"realizations_{stem}.npz"
-                if f_path.exists():
-                    loaded[stem] = np.load(f_path)['data'].ravel()
-        else:
-            for f in directory.glob("realizations_*.npz"):
-                stem = f.stem.replace('realizations_', '')
-                loaded[stem] = np.load(f)['data'].ravel()
+        if not config_list:
+            return loaded
+        for cfg in config_list:
+            subfolder = cfg['folder']
+            stem = cfg['stem']  # Prende direttamente lo stem dalla configurazione
+            # Estrae la label dalla configurazione se fornita, altrimenti usa il nome della cartella formattato
+            label = cfg.get('label', subfolder.replace('meta_', '').replace('_', ' ').strip())
+            f_path = base_dir / subfolder / f"meta_{stem}.csv"
+            if f_path.exists():
+                try:
+                    df = pd.read_csv(f_path)
+                    col = 'NbChild' if 'NbChild' in df.columns else df.columns[-1]
+                    raw_data = df[col].values
+                    
+                    # Filtra via il rumore: rimuove i valori di n la cui frequenza assoluta è <= noise_threshold
+                    values, counts_abs = np.unique(raw_data, return_counts=True)
+                    valid_n = values[counts_abs > noise_threshold]
+                    filtered_data = raw_data[np.isin(raw_data, valid_n)]
+                    
+                    # Salviamo associando subfolder, stem e la label specifica con i dati filtrati
+                    loaded[(subfolder, stem, label)] = filtered_data
+                except Exception as e:
+                    print(f"[warn] Errore lettura {f_path}: {e}")
+            else:
+                print(f"[warn] File non trovato: {f_path}")
         return loaded
 
-    real_data = _load_stems(real_dir)
-    sim_datasets = {d.name: _load_stems(d) for d in sim_dirs}
+    real_data = _load_from_configs(real_config_list) if real_config_list else {}
+    sim_data = _load_from_configs(sim_config_list) if sim_config_list else {}
 
-    stems = sorted(real_data.keys())
-    if not stems:
+    all_loaded_items = list(real_data.items()) + list(sim_data.items())
+    if not all_loaded_items:
         print("[compare] Nessun dataset corrispondente trovato.")
         return
 
-    variant_names = list(sim_datasets.keys())
     colors = plt.cm.tab10.colors
-    # Sostituisci la definizione di real_style con questa:
-    clean_real_name = real_subdir.replace('meta_child_dist', '').replace('_', ' ').strip()
-    real_style = dict(ls='', marker='o', ms=3.5, color='black', alpha=0.9, label=clean_real_name if clean_real_name else 'real')
+    
+    # Creazione di un'unica riga di subplot (PDF e CCDF) per tutti i dataset
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), squeeze=False)
+    ax_pdf, ax_ccdf = axes[0, 0], axes[0, 1]
 
-    # E per i dictionary delle varianti simulate:
-    styles = {
-        name: dict(
-            ls='', marker='o', ms=3.5, color=colors[i % len(colors)], alpha=0.85, 
-            label=name.replace('meta_child_dist', '').replace('_', ' ').strip()
-        )
-        for i, name in enumerate(variant_names)
-    }
+    for ax, title, ylabel in [(ax_pdf, 'PDF', 'P(x)'), (ax_ccdf, 'CCDF', r'$P(X \geq x)$')]:
+        if x_log:
+            ax.set_xscale('log')
+        ax.set_yscale('log')
+        ax.set_xlabel('x')
+        ax.set_ylabel(ylabel)
+        ax.set_title(title, fontsize=12, pad=8)
+        ax.grid(True, lw=0.4, ls='--', alpha=0.6)
 
-    n = len(stems)
-    fig, axes = plt.subplots(n, 2, figsize=(13, 4.5 * n), squeeze=False)
-    fig.subplots_adjust(hspace=0.35, wspace=0.25)
+    # Plot di tutti i dataset caricati (reali e simulati) sullo stesso asse con label pulita e marker uniforme
+    for i, ((subfolder, stem, label), data_vals) in enumerate(all_loaded_items):
+        x_p, cnt_p, ccdf_p = get_pdf_ccdf(data_vals)
+        
+        # Assegnazione dello stile: nero per i dati reali, colori ciclici per le simulazioni
+        if 'real' in label.lower() or subfolder == REAL_SUBDIR:
+            color = 'black'
+            alpha = 0.9
+        else:
+            color = colors[i % len(colors)]
+            alpha = 0.85
 
-    for row, stem in enumerate(stems):
-        ax_pdf, ax_ccdf = axes[row, 0], axes[row, 1]
+        # Utilizziamo un marker fisso ('o') e la label esatta senza aggiungere lo stem
+        style = dict(ls='', marker='o', ms=3.5, color=color, alpha=alpha, label=label)
+        ax_pdf.plot(x_p, cnt_p, **style)
+        ax_ccdf.plot(x_p, ccdf_p, **style)
 
-        for ax, title, ylabel in [(ax_pdf, 'PDF', f'{stem.replace("_", " ")}\nP(x)'), (ax_ccdf, 'CCDF', r'$P(X \geq x)$')]:
-            if x_log:
-                ax.set_xscale('log')
-            ax.set_yscale('log')
-            ax.set_xlabel('x')
-            ax.set_ylabel(ylabel)
-            ax.grid(True, lw=0.4, ls='--', alpha=0.6)
-            if row == 0:
-                ax.set_title(title, fontsize=12, pad=8)
+    ax_pdf.legend(fontsize=8, framealpha=0.4, loc='upper right')
+    ax_ccdf.legend(fontsize=8, framealpha=0.4, loc='upper right')
 
-        # Plot dati reali
-        x_p, cnt_r, ccdf_r = get_pdf_ccdf(real_data[stem])
-        ax_pdf.plot(x_p, cnt_r, **real_style)
-        ax_ccdf.plot(x_p, ccdf_r, **real_style)
-
-        # Plot simulazioni
-        for v_name, sim_dict in sim_datasets.items():
-            if stem in sim_dict:
-                x_ps, cnt_s, ccdf_s = get_pdf_ccdf(sim_dict[stem])
-                ax_pdf.plot(x_ps, cnt_s, **styles[v_name])
-                ax_ccdf.plot(x_ps, ccdf_s, **styles[v_name])
-
-        if row == 0:
-            ax_pdf.legend(fontsize=8, framealpha=0.4, loc='upper right')
-            ax_ccdf.legend(fontsize=8, framealpha=0.4, loc='upper right')
-
-    out_fname = 'selected' if target_stems else 'all'
-    out_path = Path(f'images/meta_child_dist/compare_real_vs_simulated_{out_fname}.png')
+    out_path = Path(f'images/meta_child_dist/{image_name}.png')
     out_path.parent.mkdir(parents=True, exist_ok=True)
     
     fig.savefig(out_path, dpi=300, bbox_inches='tight')
@@ -309,7 +316,12 @@ def plot_trader_distributions(configuration: str, min_orders_per_trader: int = 1
         raise FileNotFoundError(f"File CSV non trovato: '{csv_path}'")
         
     # Caricamento dei soli campi utili per ottimizzare la memoria
-    df = pd.read_csv(csv_path, usecols=['trader', 'NbChild'])
+    df = pd.read_csv(csv_path)
+    if 'trader' not in df.columns or 'NbChild' not in df.columns:
+        if len(df.columns) >= 2:
+            df.columns = ['trader', 'NbChild'] + list(df.columns[2:])
+        else:
+            raise ValueError(f"Il file {csv_path} non ha colonne valide.")
     
     # Raggruppamento per trader
     grouped = df.groupby('trader')
@@ -373,31 +385,76 @@ if __name__ == '__main__':
         {'nb_traders': 20, 'kind': 'power', 'exponent': 2.0}
     ]
 
-    #plot_all('meta_child_dist', configs=my_configs)
-    #plot_all('meta_child_dist', configs=my_configs, x_log=True)
+    #plot_all('meta', configs=my_configs)
+    #plot_all('meta', configs=my_configs, x_log=True)
 
     my_configs = [
         {'nb_traders': 1, 'kind': 'uniform', 'exponent': 0.0},
-        {'nb_traders': 4, 'kind': 'uniform', 'exponent': 0.0},
-        {'nb_traders': 4, 'kind': 'power', 'exponent': 2.0},
         {'nb_traders': 20, 'kind': 'uniform', 'exponent': 0.0},
         {'nb_traders': 20, 'kind': 'power', 'exponent': 2.0}
     ]
 
     # Esecuzione di plot_all passando la lista di configurazioni
-    plot_all('meta_child_dist_lmf_lambda_1.5_0.3', configs=my_configs, lmf_init_conf=['lmf_lambda', 1.5, 0.3], comparison=True, x_log=True)
+    #plot_all('meta_lmf_emp_tim_param_0.3', configs=my_configs, lmf_init_conf=['lmf_lambda', 1.5, 0.3], comparison=True, x_log=True)
 
-    my_configs = [
-        {'nb_traders': 20, 'kind': 'uniform', 'exponent': 0.0},
-        {'nb_traders': 20, 'kind': 'power', 'exponent': 2.0},
+    # Configurazione esplicita con specifica delle cartelle, dello stem e delle label personalizzate per il confronto
+    real_configs_to_compare = [
+        {'folder': 'meta', 'stem': '20_power_2.0', 'label': 'real'},
     ]
 
-    # Esecuzione della comparazione su griglia filtrando per le stesse configurazioni
-    #compare_all_distributions(BASE_DIR, REAL_SUBDIR, configs=my_configs)
-    
+    sim_configs_to_compare = [
+        {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'LMF lambda'},
+        {'folder': 'meta_lmf_mix_emp_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'LMF mixture'},
+        #{'folder': 'meta_nn', 'stem': '20_power_2.0', 'label': 'NN'},
+        {'folder': 'meta_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'AR'},
+        {'folder': 'meta_gaussian_emp_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'Gaussian'},
+    ]
+
+    # Esecuzione della comparazione su griglia passando le liste esplicite, specificando lo stem nei config e un image_name personalizzato
+    """
+    compare_all_distributions(
+        BASE_DIR, 
+        real_config_list=real_configs_to_compare, 
+        sim_config_list=sim_configs_to_compare, 
+        image_name='compare_20_power_2.0', 
+        x_log=True
+    )
+    """
+
+    real_configs_to_compare = [
+    ]
+
+    sim_configs_to_compare = [
+        {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': 'lmf', 'label': 'LMF'},
+        {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': 's_mcmc_K300_1.5', 'label': 'LMF inverted'},
+    ]
+
+    compare_all_distributions(
+        BASE_DIR, 
+        real_config_list=real_configs_to_compare, 
+        sim_config_list=sim_configs_to_compare, 
+        image_name='compare_lmf_inversion', 
+        x_log=True
+    )
     
     # Esegui l'analisi per singolo trader
     config_scelta = "20_uniform"
-    data_model = 'lmf_1.5_0.3_real_tim_lin'
+    data_model = 'lmf_emp_tim_param_0.3'
+    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
+    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)
+
+    config_scelta = "20_power_2.0"
+    data_model = 'lmf_emp_tim_param_0.3'
+    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
+    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)
+
+    # Esegui l'analisi per singolo trader
+    config_scelta = "20_uniform"
+    data_model = ''
+    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
+    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)
+
+    config_scelta = "20_power_2.0"
+    data_model = ''
     #plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
     #plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)
