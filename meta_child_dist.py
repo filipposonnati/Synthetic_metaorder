@@ -220,7 +220,7 @@ def compare_all_distributions(base_dir: Path, real_config_list: list[dict] = Non
         return
 
     # Variabile interna per definire la soglia di rumore: esclude gli n con frequenza assoluta <= a questo valore (es. 1 o 2 valori)
-    noise_threshold = 2
+    noise_threshold = 0
 
     def _load_from_configs(config_list):
         loaded = {}
@@ -426,7 +426,8 @@ if __name__ == '__main__':
 
     sim_configs_to_compare = [
         {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': 'lmf', 'label': 'LMF'},
-        {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': 's_mcmc_K300_1.5', 'label': 'LMF inverted'},
+        {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': 's_mcmc_K1000_1.5_L10', 'label': 'LMF inverted 1000'},
+        {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': 's_mcmc_K300_1.5', 'label': 'LMF inverted 300'},
     ]
 
     compare_all_distributions(

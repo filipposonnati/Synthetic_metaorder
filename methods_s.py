@@ -846,11 +846,11 @@ def _make_bins(n_max, n_single, ratio):
 class McmcParams:
     """Parametri nonparametrici: lam(eta') a bin, nu[n], pmf f(L) a bin."""
 
-    def __init__(self, K=100, NMAX=12, LMAX=2000, pareto_exp=None):
+    def __init__(self, K=100, NMAX=20, LMAX=2000, pareto_exp=None):
         self.K, self.NMAX, self.LMAX = int(K), int(NMAX), int(LMAX)
         self.fix_f = pareto_exp is not None
-        self.age_bin, self.nb_lam, self.age_w = _make_bins(self.K, 8, 1.25)
-        self.len_bin, self.nb_len, self.len_w = _make_bins(self.LMAX, 12, 1.3)
+        self.age_bin, self.nb_lam, self.age_w = _make_bins(self.K, 20, 1.25)
+        self.len_bin, self.nb_len, self.len_w = _make_bins(self.LMAX, 20, 1.3)
         self.lam_bin = np.ones(self.nb_lam)
         self.nu = np.ones(self.NMAX + 1)
         r = 0.4
@@ -1042,6 +1042,552 @@ def learn_mcmc_params(paths, data_dir, pareto_exp, K=100, n_em=30, n_sweeps=40, 
     return par
 
 
+# ============================================================================
+# MCMC A CLASSI ("mcmc_mixture")
+# ----------------------------------------------------------------------------
+# Estensione del linking MCMC con una CLASSE LATENTE per catena (0 = lenta, 1 = veloce):
+#   - lunghezza f_k(L) FISSATA a Pareto(alpha_k)  (lenta: pareto_exp, veloce: alpha_f ~ 3)
+#   - peso di collegamento lam_k(eta') e peso di apertura nu_k[n_k] PER CLASSE (n_k = n. di catene
+#     aperte della classe k), appresi dai dati.
+# Joint (segni, partizione, classi):
+#   P = prod_t [ w_t / Z_t ] * prod_catene f_{k(c)}(L_c),
+#   Z_t = sum_k nu_k[n_k(t)] + sum_{j aperti} lam_{k(j)}(t - j)
+#   w_t = lam_{k(t)}(t - pred[t])  se pred[t] >= 0,   nu_{k(t)}[n_{k(t)}(t)] / 2  altrimenti
+# Mosse: ri-collegamento/scambio (consentiti solo tra catene della stessa classe: la classe non cambia
+# mai con queste mosse) + cambio di classe di un'intera catena (proposta simmetrica).
+# Il rumore (segno casuale) non ha una classe propria: e' assorbito dalle catene di lunghezza 1.
+# ============================================================================
+
+
+@njit(cache=True)
+def _mlink(a, b, sgn, k, cnt, S, lam2):
+    """Aggiunge (sgn=+1) o toglie (sgn=-1) il metaordine aperto di classe k tra a e b."""
+    for t in range(a + 1, b + 1):
+        cnt[k, t] += sgn
+        S[t] += sgn * lam2[k, t - a]
+
+
+@njit(cache=True)
+def _mz(t, cnt, S, nu2, NMAX):
+    z = S[t]
+    for k in range(nu2.shape[0]):
+        c = cnt[k, t]
+        if c > NMAX:
+            c = NMAX
+        z += nu2[k, c]
+    if z < 1e-300:
+        z = 1e-300
+    return z
+
+
+@njit(cache=True)
+def _mterm(t, pred, cls, cnt, S, loglam2, nu2, lognu2, NMAX):
+    z = _mz(t, cnt, S, nu2, NMAX)
+    k0 = cls[t]
+    if pred[t] >= 0:
+        num = loglam2[k0, t - pred[t]]
+    else:
+        c = cnt[k0, t]
+        if c > NMAX:
+            c = NMAX
+        num = lognu2[k0, c] - LOG2
+    return num - np.log(z)
+
+
+@njit(cache=True)
+def _mchains_logf(x0, x1, x2, x3, pred, succ, cls, logf2, LMAX):
+    hs = np.empty(4, np.int64)
+    nh = 0
+    total = 0.0
+    for q in range(4):
+        if q == 0:
+            x = x0
+        elif q == 1:
+            x = x1
+        elif q == 2:
+            x = x2
+        else:
+            x = x3
+        if x < 0:
+            continue
+        h = x
+        while pred[h] >= 0:
+            h = pred[h]
+        dup = False
+        for k in range(nh):
+            if hs[k] == h:
+                dup = True
+        if dup:
+            continue
+        hs[nh] = h
+        nh += 1
+        n = 1
+        y = h
+        while succ[y] >= 0:
+            y = succ[y]
+            n += 1
+        if n > LMAX:
+            n = LMAX
+        total += logf2[cls[h], n]
+    return total
+
+
+@njit(cache=True)
+def _m_init_state(pred, cls, C, lam2):
+    T = len(pred)
+    succ = np.full(T, -1, np.int64)
+    cnt = np.zeros((C, T), np.int64)
+    S = np.zeros(T)
+    for i in range(T):
+        p = pred[i]
+        if p >= 0:
+            succ[p] = i
+            _mlink(p, i, 1, cls[i], cnt, S, lam2)
+    return succ, cnt, S
+
+
+@njit(cache=True)
+def _m_total_loglik(pred, succ, cls, cnt, S, loglam2, nu2, lognu2, NMAX, logf2, LMAX):
+    T = len(pred)
+    tot = 0.0
+    for t in range(T):
+        tot += _mterm(t, pred, cls, cnt, S, loglam2, nu2, lognu2, NMAX)
+        if pred[t] < 0:
+            n = 1
+            y = t
+            while succ[y] >= 0:
+                y = succ[y]
+                n += 1
+            if n > LMAX:
+                n = LMAX
+            tot += logf2[cls[t], n]
+    return tot
+
+
+@njit(cache=True)
+def _m_init_cls(pred, thr):
+    """Classe iniziale: catene con almeno thr figli = lenta (0), le altre = veloce (1)."""
+    T = len(pred)
+    succ = np.full(T, -1, np.int64)
+    for i in range(T):
+        if pred[i] >= 0:
+            succ[pred[i]] = i
+    cls = np.zeros(T, np.int64)
+    for h in range(T):
+        if pred[h] < 0:
+            n = 1
+            y = h
+            while succ[y] >= 0:
+                y = succ[y]
+                n += 1
+            k = 0 if n >= thr else 1
+            y = h
+            cls[y] = k
+            while succ[y] >= 0:
+                y = succ[y]
+                cls[y] = k
+    return cls
+
+
+@njit(cache=True)
+def _msweep(sign, pred, succ, cls, cnt, S, K, lam2, loglam2, nu2, lognu2, NMAX, logf2, LMAX, p_new,
+            n_moves, sp, gidx, mwin, rho, beta):
+    """Come _sweep, con classi: i ri-collegamenti sono permessi solo tra catene della stessa classe."""
+    T = len(sign)
+    acc = 0
+    dsum = 0.0
+    if T < 2:
+        return acc, dsum
+    lpn = np.log(p_new)
+    for _m in range(n_moves):
+        i = np.random.randint(1, T)
+        m = mwin[i]
+        if m == 0:
+            continue
+        if np.random.random() < p_new:
+            jn = -1
+            logq_new = lpn
+            r_new = 0
+        else:
+            u = np.random.random()
+            r_new = 1 + int(np.floor(np.log(1.0 - u * (1.0 - (1.0 - rho) ** m)) / np.log(1.0 - rho)))
+            if r_new > m:
+                r_new = m
+            if r_new < 1:
+                r_new = 1
+            jn = sp[gidx[i] - r_new]
+            logq_new = _logq_rank(r_new, m, rho, p_new)
+        p = pred[i]
+        if jn == p:
+            continue
+        k = cls[i]
+        if jn >= 0 and cls[jn] != k:                  # classi diverse: mossa non consentita
+            continue
+        if p < 0:
+            logq_old = lpn
+        else:
+            r_old = gidx[i] - gidx[p]
+            logq_old = _logq_rank(r_old, m, rho, p_new)
+        i2 = -1
+        if jn >= 0 and succ[jn] >= 0:
+            if p < 0:
+                continue
+            i2 = succ[jn]
+            if p >= i2 or i2 - p > K:
+                continue
+        lo = i + 1
+        if p >= 0 and p + 1 < lo:
+            lo = p + 1
+        if jn >= 0 and jn + 1 < lo:
+            lo = jn + 1
+        hi = i
+        if i2 > hi:
+            hi = i2
+        old_sum = 0.0
+        for t in range(lo, hi + 1):
+            old_sum += _mterm(t, pred, cls, cnt, S, loglam2, nu2, lognu2, NMAX)
+        old_chain = _mchains_logf(i, p, jn, i2, pred, succ, cls, logf2, LMAX)
+
+        if i2 < 0:
+            if p >= 0:
+                _mlink(p, i, -1, k, cnt, S, lam2)
+                succ[p] = -1
+            if jn >= 0:
+                _mlink(jn, i, 1, k, cnt, S, lam2)
+                succ[jn] = i
+            pred[i] = jn
+        else:
+            _mlink(p, i, -1, k, cnt, S, lam2)
+            _mlink(jn, i2, -1, k, cnt, S, lam2)
+            _mlink(jn, i, 1, k, cnt, S, lam2)
+            _mlink(p, i2, 1, k, cnt, S, lam2)
+            pred[i] = jn
+            succ[jn] = i
+            pred[i2] = p
+            succ[p] = i2
+
+        new_sum = 0.0
+        for t in range(lo, hi + 1):
+            new_sum += _mterm(t, pred, cls, cnt, S, loglam2, nu2, lognu2, NMAX)
+        new_chain = _mchains_logf(i, p, jn, i2, pred, succ, cls, logf2, LMAX)
+        dlp = (new_sum - old_sum) + (new_chain - old_chain)
+        logr = beta * dlp + logq_old - logq_new
+        if np.log(np.random.random()) < logr:
+            acc += 1
+            dsum += dlp
+        else:
+            if i2 < 0:
+                if jn >= 0:
+                    _mlink(jn, i, -1, k, cnt, S, lam2)
+                    succ[jn] = -1
+                if p >= 0:
+                    _mlink(p, i, 1, k, cnt, S, lam2)
+                    succ[p] = i
+                pred[i] = p
+            else:
+                _mlink(jn, i, -1, k, cnt, S, lam2)
+                _mlink(p, i2, -1, k, cnt, S, lam2)
+                _mlink(p, i, 1, k, cnt, S, lam2)
+                _mlink(jn, i2, 1, k, cnt, S, lam2)
+                pred[i] = p
+                succ[p] = i
+                pred[i2] = jn
+                succ[jn] = i2
+    return acc, dsum
+
+
+@njit(cache=True)
+def _mflip(pred, succ, cls, cnt, S, lam2, loglam2, nu2, lognu2, NMAX, logf2, LMAX, n_flips, beta):
+    """Cambio di classe di un'intera catena: si sceglie un trade a caso e si propone di spostare la sua
+    catena in un'altra classe (proposta simmetrica). Ritorna (accettate, delta log P)."""
+    T = len(pred)
+    C = lam2.shape[0]
+    acc = 0
+    dsum = 0.0
+    if C < 2 or T < 2:
+        return acc, dsum
+    mem = np.empty(T, np.int64)
+    for _f in range(n_flips):
+        h = np.random.randint(0, T)
+        while pred[h] >= 0:
+            h = pred[h]
+        L = 1
+        mem[0] = h
+        y = h
+        while succ[y] >= 0:
+            y = succ[y]
+            mem[L] = y
+            L += 1
+        k = cls[h]
+        r = np.random.randint(0, C - 1)
+        k2 = r if r < k else r + 1
+        last = mem[L - 1]
+        Lc = L if L <= LMAX else LMAX
+        if logf2[k2, Lc] - logf2[k, Lc] < -40.0:       # lunghezza incompatibile con la classe: rifiuto (prob. < e^-40)
+            continue
+        old_sum = 0.0
+        for t in range(h, last + 1):
+            old_sum += _mterm(t, pred, cls, cnt, S, loglam2, nu2, lognu2, NMAX)
+        old_f = logf2[k, Lc]
+        for j in range(L - 1):
+            _mlink(mem[j], mem[j + 1], -1, k, cnt, S, lam2)
+        for j in range(L - 1):
+            _mlink(mem[j], mem[j + 1], 1, k2, cnt, S, lam2)
+        for j in range(L):
+            cls[mem[j]] = k2
+        new_sum = 0.0
+        for t in range(h, last + 1):
+            new_sum += _mterm(t, pred, cls, cnt, S, loglam2, nu2, lognu2, NMAX)
+        new_f = logf2[k2, Lc]
+        dlp = (new_sum - old_sum) + (new_f - old_f)
+        if np.log(np.random.random()) < beta * dlp:
+            acc += 1
+            dsum += dlp
+        else:
+            for j in range(L - 1):
+                _mlink(mem[j], mem[j + 1], -1, k2, cnt, S, lam2)
+            for j in range(L - 1):
+                _mlink(mem[j], mem[j + 1], 1, k, cnt, S, lam2)
+            for j in range(L):
+                cls[mem[j]] = k
+    return acc, dsum
+
+
+@njit(cache=True)
+def _mstats(pred, succ, cls, cnt, S, age_bin, nu2, NMAX, LMAX, lam_num, lam_den, nu_num, nu_den, n_chain, n_member,
+            len_cnt):
+    """Statistiche sufficienti (per classe) per l'aggiornamento MM dei parametri."""
+    T = len(pred)
+    C = nu2.shape[0]
+    for t in range(T):
+        z = _mz(t, cnt, S, nu2, NMAX)
+        for k in range(C):
+            c = cnt[k, t]
+            if c > NMAX:
+                c = NMAX
+            nu_den[k, c] += 1.0 / z
+        k0 = cls[t]
+        if pred[t] < 0:
+            c = cnt[k0, t]
+            if c > NMAX:
+                c = NMAX
+            nu_num[k0, c] += 1.0
+            n_chain[k0] += 1.0
+            nl = 1
+            y = t
+            while succ[y] >= 0:
+                y = succ[y]
+                nl += 1
+            if nl > LMAX:
+                nl = LMAX
+            len_cnt[k0, nl] += 1.0
+        else:
+            lam_num[k0, age_bin[t - pred[t]]] += 1.0
+        n_member[k0] += 1.0
+    for j in range(T):
+        i = succ[j]
+        if i < 0:
+            continue
+        k = cls[j]
+        for t in range(j + 1, i + 1):
+            z = _mz(t, cnt, S, nu2, NMAX)
+            lam_den[k, age_bin[t - j]] += 1.0 / z
+
+
+class McmcMixParams:
+    """Parametri del modello a classi: lam_k(eta') a bin, nu_k[n] e pmf Pareto fissate per classe."""
+
+    def __init__(self, K=100, alphas=(1.5, 3.0), NMAX=20, LMAX=2000, n_single=20, free_f=(False, True), Lf=10):
+        self.K, self.NMAX, self.LMAX = int(K), int(NMAX), int(LMAX)
+        self.alphas = [float(a) for a in alphas]
+        self.C = len(self.alphas)
+        self.free_f = list(free_f) + [False] * (self.C - len(free_f))
+        self.Lf = int(Lf)
+        self.age_bin, self.nb_lam, self.age_w = _make_bins(self.K, n_single, 1.25)
+        self.lam_bin = np.ones((self.C, self.nb_lam))
+        self.nu = np.ones((self.C, self.NMAX + 1))
+        n = np.arange(1, self.LMAX + 1, dtype=float)
+        self.logf2 = np.zeros((self.C, self.LMAX + 1))
+        self.pmf = np.zeros((self.C, self.LMAX + 1))
+        for k, a in enumerate(self.alphas):
+            pm = n ** -a - (n + 1.0) ** -a
+            pm[-1] += (self.LMAX + 1.0) ** -a
+            if self.free_f[k]:                                     # pmf libera su 1..Lf (init geometrica), ~0 oltre
+                pm = np.full(self.LMAX, 1e-300)
+                g = 0.5 ** np.arange(1, self.Lf + 1)
+                pm[:self.Lf] = g / g.sum()
+            self.pmf[k, 1:] = pm
+            self.logf2[k, 1:] = np.log(np.maximum(pm, 1e-300))
+
+    def tables(self):
+        lam2 = np.ones((self.C, self.K + 1))
+        for k in range(self.C):
+            lam2[k, 1:] = self.lam_bin[k][self.age_bin[1:]]
+        return lam2, np.log(lam2), self.nu.copy(), np.log(self.nu), self.logf2.copy()
+
+    def hazard(self, k=0):
+        f = self.pmf[k]
+        surv = 1.0 - np.concatenate([[0.0], np.cumsum(f[1:])[:-1]])
+        h = np.zeros(self.LMAX + 1)
+        h[1:] = np.clip(f[1:] / np.maximum(surv, 1e-12), 0.0, 1.0)
+        h[self.LMAX] = 1.0
+        return h
+
+    def mstep(self, lam_num, lam_den, nu_num, nu_den, len_cnt=None):
+        if len_cnt is not None:
+            for k in range(self.C):
+                if self.free_f[k]:
+                    c = len_cnt[k, 1:self.Lf + 1] + 0.5
+                    pm = np.full(self.LMAX, 1e-300)
+                    pm[:self.Lf] = c / c.sum()
+                    self.pmf[k, 1:] = pm
+                    self.logf2[k, 1:] = np.log(np.maximum(pm, 1e-300))
+        for k in range(self.C):
+            self.lam_bin[k] = np.maximum(McmcParams._shrink(lam_num[k], lam_den[k], self.lam_bin[k], reach=2), 1e-9)
+            self.nu[k] = np.maximum(McmcParams._shrink(nu_num[k], nu_den[k], self.nu[k], reach=1), 1e-9)
+        w = np.maximum(lam_den.sum(axis=0), 0.0)                   # scala libera: media di lam pesata per l'esposizione
+        wl = (np.maximum(lam_den, 0.0) * self.lam_bin).sum()
+        sc = wl / np.maximum(lam_den.sum(), 1e-300) if lam_den.sum() > 0 else self.lam_bin.mean()
+        self.lam_bin = self.lam_bin / sc
+        self.nu = self.nu / sc
+
+
+def run_mcmc_mix(signs, day_codes, K=100, alphas=(1.5, 3.0), n_em=20, n_sweeps=4, n_stat=2, final_sweeps=6,
+                 p_new=0.15, rho=0.6, params=None, seed=None, verbose=True, check=False,
+                 flip_frac=0.3, init_len=3, truth_cls=None):
+    """EM stocastico + campionamento finale per il modello a classi.
+    Ritorna (chain_id per trade [globale], classe per trade, params)."""
+    signs = np.asarray(signs)
+    n = len(signs)
+    sgn = np.where(signs > 0, 1, -1).astype(np.int8)
+    d_starts = np.flatnonzero(np.r_[True, day_codes[1:] != day_codes[:-1]])
+    d_ends = np.r_[d_starts[1:], n]
+    if seed is not None:
+        _seed(int(seed))
+    par = params if params is not None else McmcMixParams(K=K, alphas=alphas)
+    K, C = par.K, par.C
+    lam0, _, nu0, _, _ = par.tables()
+    haz0 = par.hazard(0)
+    days = []
+    for a, b in zip(d_starts, d_ends):
+        sg = sgn[a:b].copy()
+        pred = _forward_init(sg, K, lam0[0], nu0[0], par.NMAX, haz0, par.LMAX)
+        days.append((a, b, sg, pred, _m_init_cls(pred, init_len)))
+    idx = [_sign_index(d[2], K) for d in days]
+
+    def rebuild(tabs):
+        lam2 = tabs[0]
+        return [_m_init_state(d[3], d[4], C, lam2) for d in days]
+
+    hist = []
+    for it in range(n_em):
+        lam2, loglam2, nu2, lognu2, logf2 = tabs = par.tables()
+        states = rebuild(tabs)
+        lam_num = np.zeros((C, par.nb_lam)); lam_den = np.zeros((C, par.nb_lam))
+        nu_num = np.zeros((C, par.NMAX + 1)); nu_den = np.zeros((C, par.NMAX + 1))
+        n_chain = np.zeros(C); n_member = np.zeros(C); len_cnt = np.zeros((C, par.LMAX + 1))
+        accs, accf = [], []
+        for di, (d, (succ, cnt, S)) in enumerate(zip(days, states)):
+            a, b, sg, pred, cls = d
+            T = b - a
+            sp, gidx, mwin = idx[di]
+            for sw in range(n_sweeps):
+                ac, _ = _msweep(sg, pred, succ, cls, cnt, S, K, lam2, loglam2, nu2, lognu2, par.NMAX, logf2, par.LMAX,
+                                p_new, T, sp, gidx, mwin, rho, 1.0)
+                af, _ = _mflip(pred, succ, cls, cnt, S, lam2, loglam2, nu2, lognu2, par.NMAX, logf2, par.LMAX,
+                               int(flip_frac * T), 1.0)
+                accs.append(ac / max(T, 1)); accf.append(af / max(int(flip_frac * T), 1))
+                if sw >= n_sweeps - n_stat:
+                    _mstats(pred, succ, cls, cnt, S, par.age_bin, nu2, par.NMAX, par.LMAX,
+                            lam_num, lam_den, nu_num, nu_den, n_chain, n_member, len_cnt)
+        par.mstep(lam_num, lam_den, nu_num, nu_den, len_cnt)
+        if it >= n_em - max(n_em // 2, 1):
+            hist.append((par.lam_bin.copy(), par.nu.copy(), par.pmf.copy()))
+        if verbose and (it % 5 == 0 or it == n_em - 1):
+            nc = n_chain / n_stat
+            nm = n_member / n_stat
+            desc = ", ".join(f"{nm_}: {int(c)} catene, {100 * m / max(n, 1):.0f}% dei trade, L medio {m / max(c, 1):.2f}"
+                             for nm_, c, m in zip(('lenta', 'veloce', 'classe3')[:C], nc, nm))
+            print(f"[mcmc-mix] EM {it + 1}/{n_em}: acc. collegamenti {np.mean(accs):.3f}, acc. classi {np.mean(accf):.3f} | {desc}")
+
+    if hist:
+        par.lam_bin = np.mean([h[0] for h in hist], axis=0)
+        par.nu = np.mean([h[1] for h in hist], axis=0)
+        par.pmf = np.mean([h[2] for h in hist], axis=0)
+        par.logf2 = np.log(np.maximum(par.pmf, 1e-300))
+        par.logf2[:, 0] = 0.0
+    lam2, loglam2, nu2, lognu2, logf2 = tabs = par.tables()
+    states = rebuild(tabs)
+    cid_all = np.empty(n, np.int64)
+    cls_all = np.empty(n, np.int64)
+    base = 0
+    for di, (d, (succ, cnt, S)) in enumerate(zip(days, states)):
+        a, b, sg, pred, cls = d
+        T = b - a
+        tot0 = _m_total_loglik(pred, succ, cls, cnt, S, loglam2, nu2, lognu2, par.NMAX, logf2, par.LMAX) if check else 0.0
+        dsum = 0.0
+        sp, gidx, mwin = idx[di]
+        for sw in range(final_sweeps):
+            ac, d1 = _msweep(sg, pred, succ, cls, cnt, S, K, lam2, loglam2, nu2, lognu2, par.NMAX, logf2, par.LMAX,
+                             p_new, T, sp, gidx, mwin, rho, 1.0)
+            af, d2 = _mflip(pred, succ, cls, cnt, S, lam2, loglam2, nu2, lognu2, par.NMAX, logf2, par.LMAX,
+                            int(flip_frac * T), 1.0)
+            dsum += d1 + d2
+        if check:
+            tot1 = _m_total_loglik(pred, succ, cls, cnt, S, loglam2, nu2, lognu2, par.NMAX, logf2, par.LMAX)
+            print(f"[mcmc-mix-check] log P: {tot0:.3f} + {dsum:.3f} = {tot0 + dsum:.3f} vs ricalcolato {tot1:.3f}")
+        cid = _chain_ids(pred)
+        cid_all[a:b] = cid + base
+        cls_all[a:b] = cls
+        base += int(cid.max()) + 1 if T else 0
+    return cid_all, cls_all, par
+
+
+_MIX_CACHE = {}
+
+
+def _assign_mcmc_mix(signs, day_codes, alpha_s, alpha_f, K, n_em, n_sweeps, n_stat, n_final, rho, relearn):
+    """Partizione per linking MCMC a classi. Parametri appresi alla prima chiamata e riusati (se relearn=False).
+    Ritorna (id di catena, classe 0=lenta/1=veloce) per ogni trade."""
+    key = (int(K), float(alpha_s), float(alpha_f))
+    par = _MIX_CACHE.get(key)
+    learn = relearn or par is None
+    if par is None:
+        par = McmcMixParams(K=K, alphas=(alpha_s, alpha_f))
+    cid, cls, par = run_mcmc_mix(signs, day_codes, K=K, alphas=(alpha_s, alpha_f), n_em=(n_em if learn else 0),
+                                 n_sweeps=n_sweeps, n_stat=n_stat, final_sweeps=n_final, rho=rho, params=par)
+    _MIX_CACHE[key] = par
+    if learn:
+        _print_mix_params(par)
+    return cid, cls
+
+
+def _print_mix_params(par):
+    for k, nm in enumerate(('lenta', 'veloce')[:par.C]):
+        print(f"[mcmc-mix] {nm}: lam(eta'=1..) = {np.round(par.lam_bin[k][:12], 3)}, nu[n] = {np.round(par.nu[k][:8], 3)}")
+        if par.free_f[k]:
+            print(f"[mcmc-mix] {nm}: f(L=1..{par.Lf}) = {np.round(par.pmf[k][1:par.Lf + 1], 3)}")
+
+
+def learn_mcmc_mix_params(paths, data_dir, alpha_s, alpha_f, K=100, n_em=30, n_sweeps=40, n_stat=10, rho=0.6):
+    """Apprende i parametri del modello a classi UNA volta su piu' giorni e li salva nella cache."""
+    sg_all, dc_all = [], []
+    for k, pth in enumerate(paths):
+        tr = pd.read_csv(f"{data_dir}\\{pth}", header=None)
+        order = np.argsort(np.array(tr[0]), kind='stable')
+        sg = np.sign(np.array(tr[3])[order])
+        sg_all.append(sg)
+        dc_all.append(np.full(len(sg), k, dtype=np.int64))
+    sg_all, dc_all = np.concatenate(sg_all), np.concatenate(dc_all)
+    print(f"[mcmc-mix] apprendimento su {len(paths)} file, {len(sg_all)} trade")
+    par = McmcMixParams(K=K, alphas=(alpha_s, alpha_f))
+    _, _, par = run_mcmc_mix(sg_all, dc_all, K=K, alphas=(alpha_s, alpha_f), n_em=n_em, n_sweeps=n_sweeps,
+                             n_stat=n_stat, final_sweeps=0, rho=rho, params=par)
+    _MIX_CACHE[(int(K), float(alpha_s), float(alpha_f))] = par
+    _print_mix_params(par)
+    return par
+
+
 # ----------------------------------------------------------------------------
 # GENERATE
 # ----------------------------------------------------------------------------
@@ -1049,7 +1595,7 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
              mode='hmm_pareto', drop_prob=0.0, pre_window=1000, n_types=4,
              eps=0.0, lam=0.3, block_size=None, max_pool=30,
              mcmc_K=100, mcmc_em=30, mcmc_sweeps=40, mcmc_stat=10, mcmc_final=200,
-             mcmc_rho=0.6, mcmc_relearn=False, mcmc_burst_dt=0.0):
+             mcmc_rho=0.6, mcmc_relearn=False, mcmc_burst_dt=0.0, mcmc_alpha_f=3.26):
     """
     Genera i metaordini da un file di trade e calcola impatto/volume parziali e totali.
 
@@ -1067,6 +1613,8 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
     mcmc_final : int      (mcmc) sweep finali di campionamento della partizione
     mcmc_rho : float      (mcmc) parametro della proposta geometrica sul rango dei candidati
     mcmc_relearn : bool   (mcmc) se True riapprende i parametri a ogni chiamata (di default li riusa)
+    mcmc_alpha_f : float  (mcmc_mixture) esponente Pareto di riferimento della classe veloce (la sua pmf e' appresa, L<=10);
+                          la classe lenta usa pareto_exp. Aggiunge la colonna Class ('slow'/'fast'/'noise')
     mcmc_burst_dt : float (mcmc) secondi; > 0: le stampe consecutive con stesso segno e dt < soglia (stesso ordine
                           eseguito contro piu' controparti) sono unite in un solo evento prima della ricostruzione;
                           tutte le stampe dell'evento ereditano il metaordine. Aggiunge la colonna NbEvents.
@@ -1084,8 +1632,8 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
     metaorders_agg : pd.DataFrame   statistiche aggregate per metaordine
     sorted_trades : pd.DataFrame    trade con le feature calcolate
     """
-    if mode not in ('hmm', 'hmm_pareto', 'hmm_lambda', 'mcmc', 'truth'):
-        raise ValueError("mode deve essere 'hmm', 'hmm_pareto', 'hmm_lambda', 'mcmc' o 'truth'")
+    if mode not in ('hmm', 'hmm_pareto', 'hmm_lambda', 'mcmc', 'mcmc_mixture', 'truth'):
+        raise ValueError("mode deve essere 'hmm', 'hmm_pareto', 'hmm_lambda', 'mcmc', 'mcmc_mixture' o 'truth'")
 
     trades = pd.read_csv(f"{data_dir}\\{path}", header=None)
     t = np.array(trades[0])
@@ -1155,8 +1703,17 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
         trades['_mid'] = raw
         drop_cols = ['_mid', 'truth_id']
     else:
-        if mode == 'mcmc':
+        if mode in ('mcmc', 'mcmc_mixture'):
+            mix = (mode == 'mcmc_mixture')
             sg_all = trades['sign'].to_numpy()
+
+            def _run(sg, dc):
+                if mix:
+                    return _assign_mcmc_mix(sg, dc, float(pareto_exp), float(mcmc_alpha_f), mcmc_K, mcmc_em,
+                                            mcmc_sweeps, mcmc_stat, mcmc_final, mcmc_rho, mcmc_relearn)
+                return _assign_mcmc(sg, dc, float(pareto_exp), mcmc_K, mcmc_em, mcmc_sweeps, mcmc_stat,
+                                    mcmc_final, mcmc_rho, mcmc_relearn), None
+
             if mcmc_burst_dt and mcmc_burst_dt > 0:
                 tsec = trades['BeginTime'].to_numpy().astype('datetime64[ns]').astype(np.int64) * 1e-9
                 gap = np.r_[np.inf, np.diff(tsec)]
@@ -1164,35 +1721,43 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
                           | (gap >= mcmc_burst_dt) | np.r_[True, dcodes[1:] != dcodes[:-1]])
                 ev_idx = np.cumsum(new_ev) - 1
                 starts = np.flatnonzero(new_ev)
-                print(f"[mcmc] raffiche: {len(sg_all)} stampe -> {len(starts)} eventi (dt < {mcmc_burst_dt:g}s)")
-                cid_ev = _assign_mcmc(sg_all[starts], dcodes[starts], float(pareto_exp), mcmc_K, mcmc_em,
-                                      mcmc_sweeps, mcmc_stat, mcmc_final, mcmc_rho, mcmc_relearn)
+                print(f"[{mode}] raffiche: {len(sg_all)} stampe -> {len(starts)} eventi (dt < {mcmc_burst_dt:g}s)")
+                cid_ev, cls_ev = _run(sg_all[starts], dcodes[starts])
                 mid_raw = cid_ev[ev_idx]
+                cls_raw = cls_ev[ev_idx] if mix else None
                 trades['_ev'] = ev_idx
             else:
-                mid_raw = _assign_mcmc(sg_all, dcodes, float(pareto_exp), mcmc_K, mcmc_em,
-                                       mcmc_sweeps, mcmc_stat, mcmc_final, mcmc_rho, mcmc_relearn)
+                mid_raw, cls_raw = _run(sg_all, dcodes)
+            if mix:
+                trades['_cls'] = np.asarray(cls_raw, dtype=np.int8)
             tr_idx = np.zeros(len(mid_raw), dtype=np.int64)
             noise = np.zeros(len(mid_raw), dtype=bool)
         else:
             tr_idx, mid_raw, noise = _assign_hmm(
                 trades['sign'].to_numpy(), dcodes, mode, float(pareto_exp), n_types,
                 _as_list(nb_traders), _as_list(eps), _as_list(lam), block_size, max_pool)
-        if mode in ('hmm_lambda', 'mcmc'):
+        if mode in ('hmm_lambda', 'mcmc', 'mcmc_mixture'):
             labels = 'Meta ' + pd.Series(mid_raw).astype(str)
         else:
             labels = 'Trader ' + pd.Series(tr_idx + 1).astype(str)
         labels = labels.where(~noise, 'Noise')
         trades['trader'] = labels.to_numpy()
         trades['_mid'] = mid_raw
-        drop_cols = ['_mid'] + (['_ev'] if '_ev' in trades.columns else [])
+        drop_cols = ['_mid'] + (['_ev'] if '_ev' in trades.columns else []) + (['_cls'] if '_cls' in trades.columns else [])
 
     sorted_trades = trades.sort_values(['_mid', 'BeginTime'], kind='stable').reset_index(drop=True)
     meta_ids = pd.factorize(sorted_trades['_mid'])[0].astype(np.int64)
     nb_events = (sorted_trades.groupby('_mid')['_ev'].nunique() if '_ev' in sorted_trades.columns else None)
     mid_of_meta = sorted_trades.groupby(meta_ids)['_mid'].first() if nb_events is not None else None
+    class_trade = None
+    if '_cls' in sorted_trades.columns:
+        n_in = sorted_trades.groupby(meta_ids)['_ev' if '_ev' in sorted_trades.columns else '_mid']
+        n_in = (n_in.transform('nunique') if '_ev' in sorted_trades.columns else n_in.transform('size')).to_numpy()
+        class_trade = np.where(n_in <= 1, 'noise', np.where(sorted_trades['_cls'].to_numpy() == 0, 'slow', 'fast'))
     sorted_trades.drop(columns=drop_cols, inplace=True)
     sorted_trades['metaid'] = meta_ids + 1 + start_id
+    if class_trade is not None:
+        sorted_trades['Class'] = class_trade
 
     # ---- proprieta' dei metaordini (come in methods.generate) ----
     start_t = sorted_trades.groupby('metaid')['BeginTransactionTime'].transform('first')
@@ -1214,7 +1779,8 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
         'TradedVolume': 'last',
         'DailyVolume': 'first',
         'BeginTransactionTime': 'first',
-        'EndTransactionTime': 'last'
+        'EndTransactionTime': 'last',
+        **({'Class': 'first'} if class_trade is not None else {})
     }).reset_index()
 
     # n. di trade di mercato (di tutti i trader) nella finestra del metaordine

@@ -270,14 +270,12 @@ if __name__ == '__main__':
     plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f's_hmm.png'), xlim=(1e-2, 1.2), ylim=(4e-1, 2), show_hidden=False)
     """
 
-    """
     configurations = [
             BucciConfig(path='database/meta_lmf_emp_tim_param_0.3/meta_lmf.csv', label=r'LMF'),
-            BucciConfig(path='database/meta_lmf_emp_tim_param_0.3/meta_s_mcmc_K300_1.5.csv', label=r'LMF Inverted'),
+            BucciConfig(path='database/meta_lmf_emp_tim_param_0.3/meta_s_mcmc_K1000_1.5_L10.csv', label=r'LMF Inverted'),
     ]
     
     plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f'lmf_inversion.png'), xlim=(1e-2, 1.2), ylim=(4e-1, 2), show_hidden=False)
-    """
 
     configurations = [
         BucciConfig(path='database/meta/meta_20_power_2.0.csv', label='Maitrier 20 power 2.0', marker = 'x'),

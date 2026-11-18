@@ -761,8 +761,8 @@ def fit_and_report(g, model_kind, title):
 
 
 if __name__ == '__main__':
-    #model = ''
-    model = 'lmf_mix_emp_tim_param_0.3_10'
+    model = ''
+    model = 'lmf_mix_emp_tim_param_0.3'
     #model = 'tim_param_0.3'
     #model = 'lmf_emp_tim_0.0'
     #model = 'tim_0.0'
@@ -785,7 +785,7 @@ if __name__ == '__main__':
     elif algorithm == 'lmf':
         conf = 'lmf'
 
-    #conf = 's_mcmc_K100_1.5'
+    conf = 's_mcmcmix_K1000_1.5_af3.26_L10_slow'
     conf = 'lmf_slow'
 
     print(conf, model)
