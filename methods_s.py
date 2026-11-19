@@ -6,6 +6,7 @@ from itertools import combinations_with_replacement
 import numpy as np
 import pandas as pd
 from scipy import sparse
+import scipy.sparse.csgraph
 from scipy.optimize import nnls
 from scipy.special import zeta, gammaln
 
@@ -20,8 +21,6 @@ uniformemente tra quelli compatibili con il segno osservato.
 MODELLI
   mode='hmm'         LMF a N trader fissi, lunghezza dei metaordini geometrica con tasso di
                      conclusione r = 1/zeta(pareto_exp) (stessa media della Pareto).
-  mode='hmm_pareto'  come 'hmm' ma lunghezza Pareto(pareto_exp) approssimata da una miscela di
-                     n_types geometriche (tipo nascosto per metaordine, hazard decrescente).
   mode='hmm_lambda'  numero di metaordini attivi VARIABILE come nel modello lambda di
                      Lillo-Mike-Farmer: a ogni passo un nuovo metaordine arriva con prob. lam
                      (segno +-1 a caso), un metaordine attivo a caso viene eseguito e termina
@@ -37,10 +36,18 @@ MODELLI
                      N fisso: la densita' di metaordini attivi e' implicita in lam e nu.
                      Con la lunghezza libera scala delle lunghezze e densita' non sono identificabili
                      dai soli segni, quindi pareto_exp va fissato.
-  mode='truth'       id veri dei metaordini (5a colonna dei file di lmf_synthetic_market con
-                     save_meta_ids=True), come riferimento.
+  mode='mcmc_mixture' come 'mcmc' con due classi latenti di metaordini (lenta: Pareto(pareto_exp)
+                     fissa; veloce: pmf appresa, L<=10). Colonna Class.
+  mode='matching'    collegamento per ASSEGNAZIONE A COSTO MINIMO (nessuna catena MCMC): ogni trade
+                     sceglie un predecessore dello stesso segno (o nessuno) con peso lam(lag); i pesi
+                     sono appresi imponendo che la frazione di coppie (t, t+tau) nello stesso
+                     metaordine riproduca la ACF osservata dei segni (identita' C(tau) = P(stesso
+                     metaordine)). Ogni passo e' un matching bipartito esatto con rumore di Gumbel
+                     sui costi (perturb-and-MAP), quindi la partizione e' un campione, non il MAP.
+                     Colonna Class: 'slow' se il metaordine ha >= match_slow_len eventi, 'fast' se ne
+                     ha meno, 'noise' se ne ha uno.
 
-VARIANTI (valide per i tre modelli hmm*)
+VARIANTI (valide per i modelli hmm*)
   eps        frazione di trade di RUMORE (segno casuale, nessun metaordine); questi trade
              diventano metaordini singoli con trader 'Noise' (esclusi da n_filter >= 2).
   griglie    nb_traders (modelli a N fisso), lam (hmm_lambda) ed eps possono essere liste: i
@@ -366,18 +373,17 @@ def _assign_lambda_block(mdl, obs_idx, path, rng, next_id):
     return tr, mid_out, noise, next_id
 
 
-def _assign_hmm(signs, day_codes, mode, alpha, n_types, N_list, eps_list, lam_list,
+def _assign_hmm(signs, day_codes, mode, alpha, N_list, eps_list, lam_list,
                 block_size, max_pool):
     """Partizione campionata a posteriori, con scelta per massima verosimiglianza dei parametri
     (griglia) per ogni blocco. Ritorna (trader, metaid, noise) per ogni trade."""
     lam_kind = (mode == 'hmm_lambda')
-    nt = 1 if mode in ('hmm', 'hmm_lambda') else int(n_types)
     if lam_kind:
         grid = [(float(l), float(e)) for l in lam_list for e in eps_list]
         build = lambda p: _build_lambda_model(p[0], float(alpha), p[1], int(max_pool))
     else:
         grid = [(int(N), float(e)) for N in N_list for e in eps_list]
-        build = lambda p: _build_fixed_model(p[0], float(alpha), nt, p[1])
+        build = lambda p: _build_fixed_model(p[0], float(alpha), 1, p[1])
     rng = np.random.default_rng()
 
     n_tr = len(signs)
@@ -1588,14 +1594,169 @@ def learn_mcmc_mix_params(paths, data_dir, alpha_s, alpha_f, K=100, n_em=30, n_s
     return par
 
 
+# ============================================================================
+# MATCHING (assegnazione a costo minimo, perturb-and-MAP) -- senza MCMC
+# ----------------------------------------------------------------------------
+# Ogni trade j sceglie un predecessore i dello stesso segno e giorno, con j-i <= K
+# (al piu' m candidati, i piu' vicini), oppure nessuno (inizia un metaordine).
+# Peso del legame: lam(bin del lag); peso di "nessun predecessore": 1.
+# Il collegamento e' un matching bipartito (ogni trade ha al piu' un successore).
+# Con rumore di Gumbel sui costi il matching e' un campione approssimato della
+# scelta softmax lam_i / (1 + sum lam) (perturb-and-MAP): niente catene di Markov.
+# lam(bin) e' appresa col punto fisso: la frazione di coppie (t, t+tau) nello
+# stesso metaordine deve eguagliare la ACF osservata dei segni (per metaordini
+# indipendenti e di segno casuale C(tau) = P(t e t+tau nello stesso metaordine)).
+# ============================================================================
+def _match_edges(K):
+    e = np.unique(np.r_[np.arange(1, 11), np.round(10 * 1.2 ** np.arange(1, 80))].astype(int))
+    e = e[e <= K]
+    if e[-1] < K:
+        e = np.r_[e, K]
+    return e
+
+
+def _match_candidates(sign, day, K, m):
+    """Candidati (j, i): i < j stesso segno e giorno, j - i <= K, al piu' m piu' vicini per j."""
+    J, I = [], []
+    pos = sign > 0
+    for sg in (True, False):
+        P = np.flatnonzero(pos == sg)
+        for r in range(1, m + 1):
+            if len(P) <= r:
+                break
+            i, j = P[:-r], P[r:]
+            ok = ((j - i) <= K) & (day[i] == day[j])
+            if not ok.any() and r > 1:
+                break
+            J.append(j[ok]); I.append(i[ok])
+    return np.concatenate(J), np.concatenate(I)
+
+
+@njit(cache=True)
+def _match_pair_hist(idx, cid, tmax):
+    h = np.zeros(tmax + 1, np.int64)
+    n = len(idx)
+    a = 0
+    while a < n:
+        b = a
+        c = cid[idx[a]]
+        while b < n and cid[idx[b]] == c:
+            b += 1
+        for x in range(a, b - 1):
+            px = idx[x]
+            for y in range(x + 1, b):
+                d = idx[y] - px
+                if d > tmax:
+                    break
+                h[d] += 1
+        a = b
+    return h
+
+
+def _match_acf(sign, day, tmax):
+    s = sign.astype(float)
+    s = s - s.mean()
+    var = max(float(np.mean(s * s)), 1e-12)
+    C = np.zeros(tmax + 1)
+    npairs = np.zeros(tmax + 1)
+    for tau in range(1, tmax + 1):
+        ok = day[tau:] == day[:-tau]
+        C[tau] = np.sum(s[tau:][ok] * s[:-tau][ok])
+        npairs[tau] = ok.sum()
+    return C / np.maximum(npairs, 1) / var, npairs
+
+
+def _match_solve(n, J, I, loglam_edge, rng, temp):
+    c = np.r_[-loglam_edge, np.zeros(n)]
+    if temp > 0:
+        c = c - temp * rng.gumbel(size=len(c))
+    shift = 1.0 - c.min()
+    A = sparse.csr_matrix((c + shift, (np.r_[J, np.arange(n)], np.r_[I, n + np.arange(n)])), shape=(n, 2 * n))
+    r, cc = sparse.csgraph.min_weight_full_bipartite_matching(A)
+    pred = np.full(n, -1, np.int64)
+    sel = cc < n
+    pred[r[sel]] = cc[sel]
+    return pred
+
+
+def run_matching(signs, day_codes, K=100, m=20, n_iter=30, gamma=0.5, loglam=None, seed=0, temp=1.0, verbose=True):
+    """Ricostruzione per matching. Se loglam e' None viene appreso (n_iter iterazioni di punto fisso,
+    media delle ultime n_iter/2); altrimenti e' usato com'e' (campione singolo).
+    Ritorna (id di catena per trade, loglam per bin)."""
+    sign = np.asarray(signs)
+    day = np.asarray(day_codes)
+    n = len(sign)
+    rng = np.random.default_rng(seed)
+    J, I = _match_candidates(sign, day, K, m)
+    edges = _match_edges(K)
+    b_of = np.searchsorted(edges, J - I)
+    nb = len(edges)
+    if loglam is None:
+        bt = np.searchsorted(edges, np.arange(K + 1))
+        C, npairs = _match_acf(sign, day, K)
+        wb = np.bincount(bt[1:], weights=npairs[1:], minlength=nb)
+        Cb = np.bincount(bt[1:], weights=(C * npairs)[1:], minlength=nb) / np.maximum(wb, 1)
+        ll = np.log(np.clip(Cb, 1e-3, None))
+        pos = np.arange(n)
+        acc, nacc = np.zeros(nb), 0
+        for it in range(n_iter):
+            pred = _match_solve(n, J, I, ll[b_of], rng, temp)
+            cid = _chain_ids(pred)
+            h = _match_pair_hist(np.lexsort((pos, cid)), cid, K)
+            fb = np.bincount(bt[1:], weights=h[1:].astype(float), minlength=nb) / np.maximum(wb, 1)
+            upd = np.log(np.clip(Cb, 1e-4, None)) - np.log(np.clip(fb, 1e-4, None))
+            ll = ll + gamma / (1.0 + it / 4.0) * np.clip(upd, -1.5, 1.5)
+            if it >= n_iter // 2:
+                acc += ll; nacc += 1
+            if verbose and (it % 5 == 0 or it == n_iter - 1):
+                L = np.bincount(cid)
+                print(f"[matching] iter {it + 1}/{n_iter}: catene {len(L)}, L medio {n / len(L):.2f}, "
+                      f"scarto ACF (log) medio {np.abs(upd).mean():.3f}")
+        loglam = acc / max(nacc, 1)
+    pred = _match_solve(n, J, I, loglam[b_of], rng, temp)
+    return _chain_ids(pred), loglam
+
+
+_MATCH_CACHE = {}
+
+
+def _assign_matching(signs, day_codes, K, m, n_iter, gamma, relearn, seed=0):
+    """Parametri appresi alla prima chiamata (o a ogni chiamata se relearn) e riusati."""
+    key = (int(K), int(m))
+    ll = None if relearn else _MATCH_CACHE.get(key)
+    cid, ll = run_matching(signs, day_codes, K=K, m=m, n_iter=n_iter, gamma=gamma, loglam=ll, seed=seed)
+    _MATCH_CACHE[key] = ll
+    return cid
+
+
+def learn_matching_params(paths, data_dir, K=100, m=20, n_iter=30, gamma=0.5, max_trades=200000, seed=0):
+    """Apprende lam(lag) UNA volta su piu' giorni (primi trade di ogni file, al piu' max_trades in totale)."""
+    cap = max(int(max_trades) // max(len(paths), 1), 1000)
+    sg_all, dc_all = [], []
+    for k, pth in enumerate(paths):
+        tr = pd.read_csv(f"{data_dir}\\{pth}", header=None)
+        order = np.argsort(np.array(tr[0]), kind='stable')
+        sg = np.sign(np.array(tr[3])[order])[:cap]
+        sg_all.append(sg)
+        dc_all.append(np.full(len(sg), k, dtype=np.int64))
+    sg_all, dc_all = np.concatenate(sg_all), np.concatenate(dc_all)
+    print(f"[matching] apprendimento su {len(paths)} file, {len(sg_all)} trade")
+    _, ll = run_matching(sg_all, dc_all, K=K, m=m, n_iter=n_iter, gamma=gamma, seed=seed)
+    _MATCH_CACHE[(int(K), int(m))] = ll
+    print(f"[matching] lam(bin): {np.round(np.exp(ll[:12]), 3)} ...")
+    return ll
+
+
 # ----------------------------------------------------------------------------
 # GENERATE
 # ----------------------------------------------------------------------------
 def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data',
-             mode='hmm_pareto', drop_prob=0.0, pre_window=1000, n_types=4,
+             mode='hmm', drop_prob=0.0, pre_window=1000,
              eps=0.0, lam=0.3, block_size=None, max_pool=30,
              mcmc_K=100, mcmc_em=30, mcmc_sweeps=40, mcmc_stat=10, mcmc_final=200,
-             mcmc_rho=0.6, mcmc_relearn=False, mcmc_burst_dt=0.0, mcmc_alpha_f=3.26):
+             mcmc_rho=0.6, mcmc_relearn=False, mcmc_burst_dt=0.0, mcmc_alpha_f=3.26,
+             match_K=100, match_m=20, match_iter=30, match_gamma=0.5, match_slow_len=8, match_relearn=False,
+             match_seed=0):
     """
     Genera i metaordini da un file di trade e calcola impatto/volume parziali e totali.
 
@@ -1606,7 +1767,7 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
     pareto_exp : float    esponente della Pareto della lunghezza (n. di figli) dei metaordini
     start_id : int        offset per gli id dei metaordini
     data_dir : str        cartella dei dati
-    mode : 'hmm' | 'hmm_pareto' | 'hmm_lambda' | 'mcmc' | 'truth'   (vedi docstring del modulo)
+    mode : 'hmm' | 'hmm_lambda' | 'mcmc' | 'mcmc_mixture' | 'matching'   (vedi docstring del modulo)
     mcmc_K : int          (mcmc) distanza massima, in trade, tra due figli consecutivi
     mcmc_em, mcmc_sweeps, mcmc_stat : (mcmc) iterazioni EM, sweep per iterazione e sweep finali usati
                           per le statistiche; l'apprendimento avviene alla prima chiamata
@@ -1615,13 +1776,16 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
     mcmc_relearn : bool   (mcmc) se True riapprende i parametri a ogni chiamata (di default li riusa)
     mcmc_alpha_f : float  (mcmc_mixture) esponente Pareto di riferimento della classe veloce (la sua pmf e' appresa, L<=10);
                           la classe lenta usa pareto_exp. Aggiunge la colonna Class ('slow'/'fast'/'noise')
-    mcmc_burst_dt : float (mcmc) secondi; > 0: le stampe consecutive con stesso segno e dt < soglia (stesso ordine
+    match_K, match_m : (matching) finestra massima in trade e n. massimo di candidati per trade
+    match_iter, match_gamma : (matching) iterazioni e passo del punto fisso sulla ACF
+    match_slow_len : int  (matching) metaordini con >= match_slow_len eventi -> Class 'slow', altrimenti 'fast'
+    match_relearn : bool  (matching) riapprende lam(lag) a ogni chiamata (default: appresa una volta e riusata)
+    mcmc_burst_dt : float (mcmc, mcmc_mixture, matching) secondi; > 0: le stampe consecutive con stesso segno e dt < soglia (stesso ordine
                           eseguito contro piu' controparti) sono unite in un solo evento prima della ricostruzione;
                           tutte le stampe dell'evento ereditano il metaordine. Aggiunge la colonna NbEvents.
     drop_prob : float in [0, 1]
         probabilita' di scartare un metaordine con MetaImpact < 0 (0 = nessuno scarto)
     pre_window : int      n. di trade di mercato PRIMA del primo figlio per PreImbalance
-    n_types : int         (hmm_pareto) n. di componenti della miscela di geometriche
     eps : float or list   frazione di trade di rumore; lista = griglia per verosimiglianza
     lam : float or list   (hmm_lambda) probabilita' di arrivo di un nuovo metaordine per passo
     block_size : int or None   parametri scelti per blocchi di block_size trade (None = per giorno)
@@ -1632,8 +1796,8 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
     metaorders_agg : pd.DataFrame   statistiche aggregate per metaordine
     sorted_trades : pd.DataFrame    trade con le feature calcolate
     """
-    if mode not in ('hmm', 'hmm_pareto', 'hmm_lambda', 'mcmc', 'mcmc_mixture', 'truth'):
-        raise ValueError("mode deve essere 'hmm', 'hmm_pareto', 'hmm_lambda', 'mcmc', 'mcmc_mixture' o 'truth'")
+    if mode not in ('hmm', 'hmm_lambda', 'mcmc', 'mcmc_mixture', 'matching'):
+        raise ValueError("mode deve essere 'hmm', 'hmm_lambda', 'mcmc', 'mcmc_mixture' o 'matching'")
 
     trades = pd.read_csv(f"{data_dir}\\{path}", header=None)
     t = np.array(trades[0])
@@ -1654,10 +1818,6 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
         'quantity': np.array(trades[2]),
         'price': np.array(trades[1])
     }
-    if mode == 'truth':
-        if 4 not in trades.columns:
-            raise ValueError(f"mode='truth' richiede la quinta colonna (id metaordine) in {path}")
-        cols['truth_id'] = np.array(trades[4]).astype(np.int64)
     trades = pd.DataFrame(cols)
 
     trades['day'] = trades['timestamp'].dt.date
@@ -1694,56 +1854,51 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
     day_start = np.repeat(d_starts, np.diff(np.r_[d_starts, len(dcodes)]))
 
     # ---- partizione in metaordini ----
-    if mode == 'truth':
-        raw = trades['truth_id'].to_numpy().astype(np.int64).copy()
-        noise = raw < 0
-        if noise.any():
-            raw[noise] = raw.max() + 1 + np.arange(noise.sum())
-        trades['trader'] = ('Meta ' + pd.Series(raw).astype(str)).to_numpy()
-        trades['_mid'] = raw
-        drop_cols = ['_mid', 'truth_id']
-    else:
-        if mode in ('mcmc', 'mcmc_mixture'):
-            mix = (mode == 'mcmc_mixture')
-            sg_all = trades['sign'].to_numpy()
+    if mode in ('mcmc', 'mcmc_mixture', 'matching'):
+        mix = mode in ('mcmc_mixture', 'matching')
+        sg_all = trades['sign'].to_numpy()
 
-            def _run(sg, dc):
-                if mix:
-                    return _assign_mcmc_mix(sg, dc, float(pareto_exp), float(mcmc_alpha_f), mcmc_K, mcmc_em,
-                                            mcmc_sweeps, mcmc_stat, mcmc_final, mcmc_rho, mcmc_relearn)
-                return _assign_mcmc(sg, dc, float(pareto_exp), mcmc_K, mcmc_em, mcmc_sweeps, mcmc_stat,
-                                    mcmc_final, mcmc_rho, mcmc_relearn), None
-
-            if mcmc_burst_dt and mcmc_burst_dt > 0:
-                tsec = trades['BeginTime'].to_numpy().astype('datetime64[ns]').astype(np.int64) * 1e-9
-                gap = np.r_[np.inf, np.diff(tsec)]
-                new_ev = (np.r_[True, np.sign(sg_all[1:]) != np.sign(sg_all[:-1])]
-                          | (gap >= mcmc_burst_dt) | np.r_[True, dcodes[1:] != dcodes[:-1]])
-                ev_idx = np.cumsum(new_ev) - 1
-                starts = np.flatnonzero(new_ev)
-                print(f"[{mode}] raffiche: {len(sg_all)} stampe -> {len(starts)} eventi (dt < {mcmc_burst_dt:g}s)")
-                cid_ev, cls_ev = _run(sg_all[starts], dcodes[starts])
-                mid_raw = cid_ev[ev_idx]
-                cls_raw = cls_ev[ev_idx] if mix else None
-                trades['_ev'] = ev_idx
-            else:
-                mid_raw, cls_raw = _run(sg_all, dcodes)
+        def _run(sg, dc):
+            if mode == 'matching':
+                cid = _assign_matching(sg, dc, match_K, match_m, match_iter, match_gamma, match_relearn,
+                                       seed=match_seed)
+                return cid, np.where(np.bincount(cid)[cid] >= int(match_slow_len), 0, 1).astype(np.int8)
             if mix:
-                trades['_cls'] = np.asarray(cls_raw, dtype=np.int8)
-            tr_idx = np.zeros(len(mid_raw), dtype=np.int64)
-            noise = np.zeros(len(mid_raw), dtype=bool)
+                return _assign_mcmc_mix(sg, dc, float(pareto_exp), float(mcmc_alpha_f), mcmc_K, mcmc_em,
+                                        mcmc_sweeps, mcmc_stat, mcmc_final, mcmc_rho, mcmc_relearn)
+            return _assign_mcmc(sg, dc, float(pareto_exp), mcmc_K, mcmc_em, mcmc_sweeps, mcmc_stat,
+                                mcmc_final, mcmc_rho, mcmc_relearn), None
+
+        if mcmc_burst_dt and mcmc_burst_dt > 0:
+            tsec = trades['BeginTime'].to_numpy().astype('datetime64[ns]').astype(np.int64) * 1e-9
+            gap = np.r_[np.inf, np.diff(tsec)]
+            new_ev = (np.r_[True, np.sign(sg_all[1:]) != np.sign(sg_all[:-1])]
+                      | (gap >= mcmc_burst_dt) | np.r_[True, dcodes[1:] != dcodes[:-1]])
+            ev_idx = np.cumsum(new_ev) - 1
+            starts = np.flatnonzero(new_ev)
+            print(f"[{mode}] raffiche: {len(sg_all)} stampe -> {len(starts)} eventi (dt < {mcmc_burst_dt:g}s)")
+            cid_ev, cls_ev = _run(sg_all[starts], dcodes[starts])
+            mid_raw = cid_ev[ev_idx]
+            cls_raw = cls_ev[ev_idx] if mix else None
+            trades['_ev'] = ev_idx
         else:
-            tr_idx, mid_raw, noise = _assign_hmm(
-                trades['sign'].to_numpy(), dcodes, mode, float(pareto_exp), n_types,
-                _as_list(nb_traders), _as_list(eps), _as_list(lam), block_size, max_pool)
-        if mode in ('hmm_lambda', 'mcmc', 'mcmc_mixture'):
-            labels = 'Meta ' + pd.Series(mid_raw).astype(str)
-        else:
-            labels = 'Trader ' + pd.Series(tr_idx + 1).astype(str)
-        labels = labels.where(~noise, 'Noise')
-        trades['trader'] = labels.to_numpy()
-        trades['_mid'] = mid_raw
-        drop_cols = ['_mid'] + (['_ev'] if '_ev' in trades.columns else []) + (['_cls'] if '_cls' in trades.columns else [])
+            mid_raw, cls_raw = _run(sg_all, dcodes)
+        if mix:
+            trades['_cls'] = np.asarray(cls_raw, dtype=np.int8)
+        tr_idx = np.zeros(len(mid_raw), dtype=np.int64)
+        noise = np.zeros(len(mid_raw), dtype=bool)
+    else:
+        tr_idx, mid_raw, noise = _assign_hmm(
+            trades['sign'].to_numpy(), dcodes, mode, float(pareto_exp),
+            _as_list(nb_traders), _as_list(eps), _as_list(lam), block_size, max_pool)
+    if mode in ('hmm_lambda', 'mcmc', 'mcmc_mixture', 'matching'):
+        labels = 'Meta ' + pd.Series(mid_raw).astype(str)
+    else:
+        labels = 'Trader ' + pd.Series(tr_idx + 1).astype(str)
+    labels = labels.where(~noise, 'Noise')
+    trades['trader'] = labels.to_numpy()
+    trades['_mid'] = mid_raw
+    drop_cols = ['_mid'] + (['_ev'] if '_ev' in trades.columns else []) + (['_cls'] if '_cls' in trades.columns else [])
 
     sorted_trades = trades.sort_values(['_mid', 'BeginTime'], kind='stable').reset_index(drop=True)
     meta_ids = pd.factorize(sorted_trades['_mid'])[0].astype(np.int64)

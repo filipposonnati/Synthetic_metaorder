@@ -13,7 +13,7 @@ parent_dir = Path(__file__).resolve().parent.parent
 sys.path.append(str(parent_dir))
 
 from lmf import simulate_lmf, simulate_lmf_lambda
-from lmf_mixture import simulate_lmf_mixture
+from lmf_mixture_burst import simulate_lmf_mixture
 import volumes_generation as vg
 import tim
 import tim_parametric
@@ -234,7 +234,7 @@ def run(data_dir=DEFAULT_DATA_DIR,
 if __name__ == "__main__":
     run(
         data_dir=DEFAULT_DATA_DIR,
-        out_dir=Path("..") / "database" / "data_lmf_mix_emp_tim_param_0.3_10",
+        out_dir=Path("..") / "database" / "data_lmf_mix_emp_tim_param_0.3_b",
         lmf_mode='mixture', # 'n' | 'lambda' | 'mixture'
         alpha=1.5,
         n_traders=100,
@@ -244,10 +244,8 @@ if __name__ == "__main__":
         price_model="tim_parametric",
         delta=0.3,
         p_price=1000,
-        mixture_params={"q": 0.5957439984764361, "n_fast": 2, "alpha_f": 3.259174707751758, "alpha_s": 1.5, 
-                  "lam_s": 0.3022796427114943, "p_rand": 0.18893874278981876, "p_burst": 0.6862082662857913, 
-                  "p_geom": 0.6},
+        mixture_params={"q": 0.7587030311335041, "n_fast": 3, "alpha_f": 2.742052474587884, "alpha_s": 1.5, "lam_s": 0.3110579604572621, "p_rand": 0.01785240871261322, "p_burst": 0.23695487800758802, "p_geom": 0.6},
         bootstrap=True,
-        length_multiplier=10.0,        # <--- Esempio: raddoppia i trade per ogni giorno simulato
+        length_multiplier=1.0,
         seed=42,
     )

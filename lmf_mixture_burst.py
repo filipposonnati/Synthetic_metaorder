@@ -59,7 +59,7 @@ def _sim(T, q, n_fast, alpha_f, alpha_s, lam_s, p_rand, p_burst, p_geom, seed):
             if s_rem[i] <= 0:
                 n -= 1; s_side[i] = s_side[n]; s_rem[i] = s_rem[n]; s_id[i] = s_id[n]
         B = 1
-        if ident >= 0 and np.random.random() < p_burst:
+        if typ > 0 and ident >= 0 and np.random.random() < p_burst:
             B = 2
             while np.random.random() > p_geom:
                 B += 1

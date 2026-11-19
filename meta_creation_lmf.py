@@ -54,7 +54,7 @@ def generate_lmf(path, data_dir, start_id=0, include_noise=False, only_slow=Fals
 
     if has_origin:
         origin = np.array(trades[5]).astype(np.int8)
-        trader_mapping = {0: 'LMF_Noise', 1: 'LMF_Fast', 2: 'LMF_Slow'}
+        trader_mapping = {0: 'LMF_Noise', 1: 'LMF_Fast', 2: 'LMF_Slow', 3: 'LMF_Herding'}
         df['trader'] = np.vectorize(trader_mapping.get)(origin, 'LMF')
     else:
         df['trader'] = 'LMF'
@@ -135,10 +135,10 @@ def generate_lmf(path, data_dir, start_id=0, include_noise=False, only_slow=Fals
 
 
 if __name__ == '__main__':
-    model = 'lmf_mix_emp_tim_param_0.3_10'
+    model = 'lmf_mix_emp_tim_param_0.3_b'
     n_filter = 2              # tiene i metaordini con NbChild >= n_filter
     include_noise = False     # True: i trade di rumore (id -1) diventano metaordini da 1 trade
-    only_slow = True          # True: considera solo i metaordini slow (filtra i fast)
+    only_slow = False          # True: considera solo i metaordini slow (filtra i fast)
 
     data_dir = 'database\\data'
     if model != "":
