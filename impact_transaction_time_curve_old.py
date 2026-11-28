@@ -19,7 +19,7 @@ def der_post_impact(x, a, beta):
     return a * (1 - beta) * (x**(-beta) - (x - 1)**(-beta))
 
 
-def save_transactions(index_time):
+def save_transactions(index_time, out_subdir='post_transaction_trades'):
     """
     Extract child-order impact data in the *transaction-count* window
     [index_time, index_time + 1] * meta_duration_transactions after the
@@ -29,13 +29,15 @@ def save_transactions(index_time):
     Only the columns actually needed downstream are read/kept, and
     intermediate data is freed as soon as possible to keep RAM usage low.
     """
-    paths = np.array(listdir('database\\trades_20_power_2.0'))
+    trades_dir = os.path.join('database', 'trades_20_power_2.0')
+    meta_dir   = os.path.join('database', 'meta_20_power_2.0')
+    paths = np.array(sorted(listdir(trades_dir)))
 
     meta_cols = [
         'BeginTransactionTime', 'EndTransactionTime',
         'sign', 'MetaVolume', 'metaid', 'trader', 'NbChild', 'BeginMid',
     ]
-    # NOTE: TransactionTime is a continuous "volume time" (cumsum of
+    # NOTE: BeginTransactionTime is a continuous "volume time" (cumsum of
     # quantity / DailyVolume), NOT a discrete transaction count. It must
     # stay float64 throughout - casting it to int would collapse almost
     # every value to 0 and destroy all resolution.
@@ -48,15 +50,15 @@ def save_transactions(index_time):
         'BeginMid':             'float32',
     }
 
-    trades_cols = ['TransactionTime', 'BeginMid']
+    trades_cols = ['BeginTransactionTime', 'BeginMid']
     trades_dtypes = {
-        'TransactionTime': 'float64',
-        'BeginMid':         'float32',
+        'BeginTransactionTime': 'float64',
+        'BeginMid':             'float32',
     }
 
-    out_dir = f'database\\{dir}'
+    out_dir = os.path.join('database', out_subdir)
     os.makedirs(out_dir, exist_ok=True)
-    file_path = f'{out_dir}\\20_power_2.0_{index_time}.csv'
+    file_path = os.path.join(out_dir, f'20_power_2.0_{index_time}.csv')
     file_exists = os.path.isfile(file_path)
 
     total_rows_written = 0
@@ -65,15 +67,16 @@ def save_transactions(index_time):
 
     for path in tqdm(paths, desc=f'save_transactions[{index_time}]', unit='file'):
         trades = pd.read_csv(
-            f'database\\trades_20_power_2.0\\{path}',
+            os.path.join(trades_dir, path),
             sep=',',
             usecols=trades_cols,
             dtype=trades_dtypes,
         )
-        trades = trades.dropna(subset=['TransactionTime', 'BeginMid'])
+        trades = trades.dropna(subset=['BeginTransactionTime', 'BeginMid'])
 
+        meta_name = f'meta{path[6:]}' if path.startswith('trades') else f'meta_{path}'
         meta = pd.read_csv(
-            f'database\\meta_20_power_2.0\\meta{path[6:]}',
+            os.path.join(meta_dir, meta_name),
             sep=',',
             usecols=meta_cols,
             dtype=meta_dtypes,
@@ -84,15 +87,15 @@ def save_transactions(index_time):
         # saved (with its NbChild value) so the filter can be applied
         # later, at analysis time, without needing to re-run this
         # (expensive) extraction step whenever the threshold changes.
-        if meta.empty:
-            empty_meta_files += 1
+        if meta.empty or trades.empty:
+            empty_meta_files += int(meta.empty)
             del trades, meta
             continue
 
         # sort once so each meta window can be sliced with a cheap
         # binary search instead of re-scanning the whole file every time
-        trades = trades.sort_values('TransactionTime')
-        trans_time = trades['TransactionTime'].to_numpy()
+        trades = trades.sort_values('BeginTransactionTime')
+        trans_time = trades['BeginTransactionTime'].to_numpy()
         begin_mid  = trades['BeginMid'].to_numpy()
         del trades
 
@@ -111,7 +114,7 @@ def save_transactions(index_time):
             meta_beginmid = meta_row.BeginMid
 
             # window [index_time, index_time + 1] * meta_duration, expressed
-            # in the same continuous volume-time units as TransactionTime
+            # in the same continuous volume-time units as BeginTransactionTime
             # (cumulative fraction of daily volume), not a transaction count
             t_start_window = t_begin_meta + meta_duration * index_time
             t_end_window   = t_begin_meta + meta_duration * (index_time + 1)
@@ -156,7 +159,7 @@ def save_transactions(index_time):
         print(
             f'  WARNING: no data was written to {file_path}. '
             'Check that BeginTransactionTime/EndTransactionTime in the meta '
-            'files and TransactionTime in the trades files actually overlap '
+            'files and BeginTransactionTime in the trades files actually overlap '
             '(e.g. same unit/reference point), otherwise every window will '
             'be empty.'
         )
@@ -172,9 +175,9 @@ plt.rcParams.update({
     'legend.fontsize': 14,
 })
 
-dir           = 'post_transaction_trades'  # output folder for windowed CSVs
+out_subdir    = 'post_transaction_trades'  # output folder for windowed CSVs
 images_subdir = 'impact_transaction_time_curve'
-length        = 4       # number of meta_duration windows
+length        = 3       # number of meta_duration windows
 n_time_bins   = 10      # fine time bins per window
 power_exp     = 0.5     # exponent in I(Q) = Y * Q**power_exp (was fit, now fixed & averaged)
 
@@ -192,22 +195,22 @@ def _csv_has_data_rows(path):
         return next(f, None) is not None
 
 for index_time in range(length):
-    csv_path = f'database\\{dir}\\20_power_2.0_{index_time}.csv'
+    csv_path = os.path.join('database', out_subdir, f'20_power_2.0_{index_time}.csv')
     if not _csv_has_data_rows(csv_path):
         if os.path.exists(csv_path):
             print(f'{csv_path} exists but is empty, regenerating it.')
             os.remove(csv_path)
-        save_transactions(index_time)
+        save_transactions(index_time, out_subdir=out_subdir)
 
 # ── per-window: subdivide into fine time bins, fit Y in each ─────────────────
 Y_values     = []
 Y_err_values = []
 t_centers    = []
 
-paths = np.array(listdir(f'database\\{dir}'))
+paths = np.array(listdir(os.path.join('database', out_subdir)))
 
 for path in tqdm(sorted(paths[:length]), desc='windows', unit='file'):
-    post_trades = pd.read_csv(f'database\\{dir}\\{path}', sep=',')
+    post_trades = pd.read_csv(os.path.join('database', out_subdir, path), sep=',')
     post_trades = post_trades[post_trades['NbChild'] >= min_nb_child]
     if post_trades.empty:
         print(f'{path}: no rows left after NbChild >= {min_nb_child} filter, skipping.')
@@ -216,7 +219,7 @@ for path in tqdm(sorted(paths[:length]), desc='windows', unit='file'):
     match = re.search(r"_(\d+)\.csv$", path)
     index = int(match.group(1))
 
-    # normalized (transaction) time for this file runs in [1+index, 2+index]
+    # normalized (transaction) time for this file runs in [index, 1+index]
     t_lo = index
     t_hi = 1.0 + index
     time_bins = np.linspace(t_lo, t_hi, n_time_bins + 1)
@@ -328,8 +331,11 @@ for path in tqdm(sorted(paths[:length]), desc='windows', unit='file'):
         axes_ll[idx].set_visible(False)
 
     plt.tight_layout()
-    os.makedirs(f'images\\{images_subdir}', exist_ok=True)
-    plt.savefig(f'images\\{images_subdir}\\{dir}_impact_single_{index}.png', dpi=150, bbox_inches='tight')
+    os.makedirs(os.path.join('images', images_subdir), exist_ok=True)
+    plt.savefig(
+        os.path.join('images', images_subdir, f'{out_subdir}_impact_single_{index}.png'),
+        dpi=150, bbox_inches='tight'
+    )
     plt.close()
 
     del post_trades
@@ -352,12 +358,12 @@ print(f'Points used for decay fit (t > 1.0): {len(t_fit)}')
 if len(t_fit) == 0:
     raise SystemExit(
         'No data points available for the decay fit (t > 1.0). '
-        'This means every windowed CSV in database\\' + dir + ' ended up empty, '
+        'This means every windowed CSV in database\\' + out_subdir + ' ended up empty, '
         'or every time/volume bin had too few points to fit. '
         'Check the "[save_transactions ...]" diagnostic lines printed above '
         '(rows written / no matching trades) to see where the data is being lost, '
-        'and verify that BeginTransactionTime/EndTransactionTime/TransactionTime '
-        'are on a consistent scale across the meta and trades files.'
+        'and verify that BeginTransactionTime/EndTransactionTime are on a '
+        'consistent scale across the meta and trades files.'
     )
 
 # ── fit post-impact decay to Y(t) ────────────────────────────────────────────
@@ -391,11 +397,11 @@ plt.errorbar(t_centers, Y_values, yerr=Y_err_values,
              linestyle='', marker='o', color='C0', label=r'$Y(t/T)$')
 
 plt.xlabel(r'$t / T$')
-plt.ylabel(rf'$I / Q^{{{power_exp}}}$')
+plt.ylabel(r'$I / \sqrt{Q}$')
 plt.legend()
 plt.grid(True, which='both', ls='-')
 plt.tight_layout()
 
-os.makedirs(f'images\\{images_subdir}', exist_ok=True)
-plt.savefig(f'images\\{images_subdir}\\{dir}_impact_time_curve.png')
-#plt.show()
+os.makedirs(os.path.join('images', images_subdir), exist_ok=True)
+plt.savefig(os.path.join('images', images_subdir, f'{out_subdir}_impact_time_curve_old.png'))
+plt.show()

@@ -766,21 +766,21 @@ def fit_and_report(g, model_kind, title):
 
 
 if __name__ == '__main__':
-    model = 'm'
-    #model = 'lmf_mix_emp_tim_param_0.3_b'
+    model = ''
+    model = 'lmf_mix_emp_tim_param_0.3_b'
     #model = 'tim_param_0.3'
-    #model = 'lmf_emp_tim_0.0'
+    model = 'lmf_emp_tim_param_0.3_dist_exponential_lambda0.15'
     #model = 'tim_0.0'
     #model = 'nn'
 
     DIR = os.path.join('database', f'meta{"" if model == "" else f"_{model}"}')
 
     nb_traders = 20
-    kind = 'powernb'
+    kind = 'power'
     exp = '2.0'
     pareto_exp = 1.5
 
-    algorithm = 'maitrier'
+    algorithm = 'lmf'
 
     if algorithm == 'maitrier':
         if kind == 'uniform':

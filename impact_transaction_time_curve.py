@@ -28,7 +28,9 @@ def save_transactions(index_time, output_dir='post_transaction_trades'):
     can cluster errors by meta-order (avoiding pseudoreplication when
     multiple trades fall inside the same meta-order window).
     """
-    paths = np.array(listdir(os.path.join('database', 'trades_20_power_2.0')))
+    trades_dir = os.path.join('database', 'trades_20_power_2.0')
+    meta_dir   = os.path.join('database', 'meta_20_power_2.0')
+    paths = np.array(sorted(listdir(trades_dir)))
 
     meta_cols = [
         'BeginTransactionTime', 'EndTransactionTime',
@@ -43,10 +45,10 @@ def save_transactions(index_time, output_dir='post_transaction_trades'):
         'BeginMid':             'float32',
     }
 
-    trades_cols = ['TransactionTime', 'BeginMid']
+    trades_cols = ['BeginTransactionTime', 'BeginMid']
     trades_dtypes = {
-        'TransactionTime': 'float64',
-        'BeginMid':         'float32',
+        'BeginTransactionTime': 'float64',
+        'BeginMid':             'float32',
     }
 
     out_dir = os.path.join('database', output_dir)
@@ -60,28 +62,29 @@ def save_transactions(index_time, output_dir='post_transaction_trades'):
 
     for path in tqdm(paths, desc=f'save_transactions[{index_time}]', unit='file'):
         trades = pd.read_csv(
-            os.path.join('database', 'trades_20_power_2.0', path),
+            os.path.join(trades_dir, path),
             sep=',',
             usecols=trades_cols,
             dtype=trades_dtypes,
         )
-        trades = trades.dropna(subset=['TransactionTime', 'BeginMid'])
+        trades = trades.dropna(subset=['BeginTransactionTime', 'BeginMid'])
 
+        meta_name = f'meta{path[6:]}' if path.startswith('trades') else f'meta_{path}'
         meta = pd.read_csv(
-            os.path.join('database', 'meta_20_power_2.0', f'meta{path[6:]}'),
+            os.path.join(meta_dir, meta_name),
             sep=',',
             usecols=meta_cols,
             dtype=meta_dtypes,
         )
         meta = meta.dropna(subset=['BeginTransactionTime', 'EndTransactionTime'])
 
-        if meta.empty:
-            empty_meta_files += 1
+        if meta.empty or trades.empty:
+            empty_meta_files += int(meta.empty)
             del trades, meta
             continue
 
-        trades = trades.sort_values('TransactionTime')
-        trans_time = trades['TransactionTime'].to_numpy()
+        trades = trades.sort_values('BeginTransactionTime')
+        trans_time = trades['BeginTransactionTime'].to_numpy()
         begin_mid  = trades['BeginMid'].to_numpy()
         del trades
 
@@ -164,7 +167,6 @@ def estimate_Y_in_time_bin(group, bins_vol, power_exp=0.5, min_count_per_vol_bin
     group = group.copy()
     group['vol_bin'] = pd.cut(group['MetaVolume'], bins=bins_vol, include_lowest=True)
 
-    # Collapse multiple trades belonging to the same meta-order within each volume bin
     if 'metaid' in group.columns:
         unit_df = (
             group.dropna(subset=['vol_bin'])
@@ -192,19 +194,15 @@ def estimate_Y_in_time_bin(group, bins_vol, power_exp=0.5, min_count_per_vol_bin
     I     = vol_grouped['I_mean'].to_numpy()
     I_err = vol_grouped['I_std'].to_numpy() / np.sqrt(vol_grouped['count'].to_numpy())
 
-    # Guard against zero or near-zero standard errors
     valid_err = np.isfinite(I_err) & (I_err > 0)
     if np.sum(valid_err) < 3:
         return None
     Q, I, I_err = Q[valid_err], I[valid_err], I_err[valid_err]
 
-    # Select high-density volume bins using the same unit sample
     h_counts, _ = np.histogram(unit_df['MetaVolume'], bins=bins_vol)
-    # Map each surviving vol_bin back to its histogram count
     bin_codes = vol_grouped.index[valid_err].codes
     sel = h_counts[bin_codes] > (np.max(h_counts) * hist_rel_threshold)
     if np.sum(sel) < 2:
-        # Fallback: use all valid volume bins if threshold leaves fewer than 2 bins
         sel = np.ones(len(Q), dtype=bool)
 
     ratios     = I[sel] / (Q[sel] ** power_exp)
@@ -214,7 +212,6 @@ def estimate_Y_in_time_bin(group, bins_vol, power_exp=0.5, min_count_per_vol_bin
     Y = np.sum(weights * ratios) / np.sum(weights)
     Y_err_naive = np.sqrt(1.0 / np.sum(weights))
 
-    # Birge ratio inflation for overdispersion across volume bins
     dof = len(ratios) - 1
     if dof > 0:
         chi2_red = np.sum(weights * (ratios - Y) ** 2) / dof
@@ -224,7 +221,6 @@ def estimate_Y_in_time_bin(group, bins_vol, power_exp=0.5, min_count_per_vol_bin
         birge_factor = 1.0
     Y_err_birge = Y_err_naive * birge_factor
 
-    # Cluster bootstrap over meta-orders (or rows) on the selected volume range
     sel_bins = vol_grouped.index[valid_err][sel]
     sub_units = unit_df[unit_df['vol_bin'].isin(sel_bins)].copy()
     sub_units['ratio'] = sub_units['Impact'] / (sub_units['MetaVolume'] ** power_exp)
@@ -244,7 +240,6 @@ def estimate_Y_in_time_bin(group, bins_vol, power_exp=0.5, min_count_per_vol_bin
 
     Y_err = max(Y_err_birge, Y_err_boot)
 
-    # Keep positive-impact points for log-log plotting consistency
     pos_mask = I > 0.0
     plot_data = {
         'Q': Q[pos_mask],
@@ -271,7 +266,7 @@ plt.rcParams.update({
 output_dir    = 'post_transaction_trades'
 images_subdir = 'impact_transaction_time_curve'
 length        = 3
-n_time_bins   = 10
+n_time_bins   = 20
 power_exp     = 0.5
 min_nb_child  = 5
 rng           = np.random.default_rng(42)
@@ -350,7 +345,7 @@ for path in tqdm(paths, desc='windows', unit='file'):
 
             ax.set_title(
                 f'$t/T$ in [{tb.left:.3f}, {tb.right:.3f}] '
-                f'($\chi^2_\nu={pdata["chi2_red"]:.2f}$)',
+                f'($\\chi^2_\\nu={pdata["chi2_red"]:.2f}$)',
                 fontsize=11
             )
 
@@ -417,7 +412,6 @@ if len(t_fit) < 3:
     raise SystemExit('Not enough data points (need >= 3) available for the decay fit (t > 1.0).')
 
 # ── IRLS / Effective-Variance Fit (propagating both sigma_Y and sigma_t) ─────
-# Initial fit using Y errors only
 popt, pcov = curve_fit(
     post_impact_model, t_fit, Y_fit,
     sigma=Y_err_fit, absolute_sigma=True,
@@ -426,7 +420,6 @@ popt, pcov = curve_fit(
     maxfev=10000
 )
 
-# Iteratively update effective variance: sigma_eff^2 = sigma_Y^2 + (df/dt * sigma_t)^2
 for _ in range(15):
     popt_prev = popt.copy()
     dY_dt = der_post_impact(t_fit, *popt)
@@ -447,14 +440,12 @@ dof = len(t_fit) - len(popt)
 chi2 = np.sum((residuals / eff_err) ** 2)
 chi2_red = chi2 / dof
 
-# Inflate parameter covariance by max(1, chi2_red) to avoid overconfident errors
 cov_scale = max(1.0, chi2_red)
 pcov_scaled = pcov * cov_scale
 
 a_err    = np.sqrt(pcov_scaled[0, 0])
 beta_err = np.sqrt(pcov_scaled[1, 1])
 
-# Parametric / residual bootstrap check on final fit parameters
 n_fit_boot = 1000
 boot_params = []
 for _ in range(n_fit_boot):
@@ -491,7 +482,6 @@ fig, ax = plt.subplots(figsize=(8, 5))
 x_th = np.linspace(t_fit.min(), t_centers.max(), 300)
 y_th = post_impact_model(x_th, a_fit, beta_fit)
 
-# 1-sigma confidence band via error propagation of pcov_scaled
 eps = 1e-6
 J_a = (post_impact_model(x_th, a_fit + eps, beta_fit) - y_th) / eps
 J_b = (post_impact_model(x_th, a_fit, beta_fit + eps) - y_th) / eps
@@ -502,8 +492,7 @@ y_th_err = np.sqrt(
 )
 
 ax.plot(x_th, y_th, linestyle=':', color='black',
-        label=rf'Fit: $a={a_fit:.3f}\pm{a_err:.3f}$, $ eta={beta_fit:.3f}\pm{beta_err:.3f}$ ($\chi^2_u={chi2_red:.2f}$)')
-ax.fill_between(x_th, y_th - y_th_err, y_th + y_th_err, color='black', alpha=0.15)
+        label=rf'Fit: $a={a_fit:.3f}\pm{a_err:.3f}$, $\beta={beta_fit:.3f}\pm{beta_err:.3f}$')
 
 ax.errorbar(t_centers, Y_values, xerr=t_err_values, yerr=Y_err_values,
             linestyle='', marker='o', ms=4, color='C0', label=r'$Y(t/T)$')

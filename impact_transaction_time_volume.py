@@ -394,7 +394,7 @@ def analyse_intra_order_trend(trades: pd.DataFrame, function: str, model: str,
                     zorder=2)
     
     ax.set_xlabel('Traded Volume', fontsize=14)
-    ax.set_ylabel(rf'$I_i / Q^{{{exponent:g}}}$', fontsize=14)
+    ax.set_ylabel(r'$I_i / \sqrt{Q}$', fontsize=14)
     ax.legend(loc='best', fontsize=12, framealpha=0.95)
     ax.grid(True, which='both', ls='-', alpha=0.3)
     
