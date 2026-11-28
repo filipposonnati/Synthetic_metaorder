@@ -234,7 +234,7 @@ def run(data_dir=DEFAULT_DATA_DIR,
 if __name__ == "__main__":
     run(
         data_dir=DEFAULT_DATA_DIR,
-        out_dir=Path("..") / "database" / "data_lmf_mix_emp_tim_param_0.3_b",
+        out_dir=Path("..") / "database" / "data_lmf_mix_emp_tim_param_0.3_b_new",
         lmf_mode='mixture', # 'n' | 'lambda' | 'mixture'
         alpha=1.5,
         n_traders=100,
@@ -244,7 +244,8 @@ if __name__ == "__main__":
         price_model="tim_parametric",
         delta=0.3,
         p_price=1000,
-        mixture_params={"q": 0.7587030311335041, "n_fast": 3, "alpha_f": 2.742052474587884, "alpha_s": 1.5, "lam_s": 0.3110579604572621, "p_rand": 0.01785240871261322, "p_burst": 0.23695487800758802, "p_geom": 0.6},
+        #mixture_params={"q": 0.7271357959817075, "n_fast": 1, "alpha_f": 3.017942351947882, "alpha_s": 1.5, "lam_s": 0.20093702627834187, "p_rand": 0.09694934878819295, "p_burst": 0.4062723539276749, "p_geom": 0.6},
+        mixture_params={"q": 0.7391936242190824, "n_fast": 4, "alpha_f": 2.8614939795491496, "alpha_s": 1.5, "lam_s": 0.42201024379363816, "p_rand": 0.017483823458902304, "p_burst": 0.22915331834679695, "p_geom": 0.6},
         bootstrap=True,
         length_multiplier=1.0,
         seed=42,

@@ -14,6 +14,7 @@ _HERE = Path(__file__).parent
 sys.path.insert(0, str(_HERE))
 
 from lmf import simulate_lmf, simulate_lmf_lambda
+from lmf_mixture_burst import simulate_lmf_mixture
 
 # ══════════════════════════════════════════════════════════════════════════════
 # PARAMETERS
@@ -175,7 +176,7 @@ if __name__ == '__main__':
         np.save(cache_path, pooled_lmf_lambda)
         print("Saved pooled ACF to cache.")
 
-    # ── Pooled LMF Lambda ACF ──────────────────────────────────────────────────────
+    # ── Pooled LMF Lambda Random ACF ──────────────────────────────────────────────────────
     cache_path = Path("database/acf_lmf_lambda_1.5_0.3_p_rand_0.27.npy")
     if cache_path.is_file():
         pooled_lmf_lambda_rand = np.load(cache_path)
@@ -198,7 +199,7 @@ if __name__ == '__main__':
         np.save(cache_path, pooled_lmf_lambda_rand)
         print("Saved pooled ACF to cache.")
 
-    # ── Pooled LMF Lambda ACF ──────────────────────────────────────────────────────
+    # ── Pooled NN ACF ──────────────────────────────────────────────────────
     cache_path = Path("database/acf_nn.npy")
     if cache_path.is_file():
         pooled_nn = np.load(cache_path)
@@ -215,6 +216,32 @@ if __name__ == '__main__':
         print("Computing pooled ACF …")
         pooled_nn = pooled_acf_function(all_signs, nlags=max_lag)
         np.save(cache_path, pooled_nn)
+        print("Saved pooled ACF to cache.")
+
+
+    # ── Pooled LMF Mixture ACF ──────────────────────────────────────────────────────
+    cache_path = Path("database/acf_lmf_mixture.npy")
+    if cache_path.is_file():
+        pooled_lmf_mixture = np.load(cache_path)
+        print("Loaded cached pooled ACF LMF Mixture.")
+    else:
+        data_dir = os.path.join('database', 'data')
+        paths    = listdir(data_dir)
+        all_signs = []
+        for path in paths:
+            trades = pd.read_csv(os.path.join(data_dir, path), header=None)
+            signs  = trades[3].values.astype(float)
+            series_length = len(signs)
+
+            params = [0.7587030311335041, 3, 2.742052474587884, 1.5, 0.3110579604572621, 0.01785240871261322, 0.23695487800758802, 0.6]
+
+            signs_lmf_mixture, _, _ = simulate_lmf_mixture(series_length, *params)
+
+            all_signs.append(signs_lmf_mixture)
+
+        print("Computing pooled ACF …")
+        pooled_lmf_mixture = pooled_acf_function(all_signs, nlags=max_lag)
+        np.save(cache_path, pooled_lmf_mixture)
         print("Saved pooled ACF to cache.")
 
     theory = 0.0550 * lags ** (-0.5)
@@ -249,13 +276,34 @@ if __name__ == '__main__':
     x_lmf_lambda_rand, y_lmf_lambda_rand = log_bin_acf(pooled_lmf_lambda_rand, max_lag, num_bins=NUM_BINS)
     ax.loglog(x_lmf_lambda_rand, y_lmf_lambda_rand, marker='^', linestyle='-', color=cm.tab10(3), lw=1.2, label=r'LMF $\alpha = 1.5$ $\lambda = 0.3$ $p_{RAND} = 0.27$')
 
-    # Neural Network
-    x_nn, y_nn = log_bin_acf(pooled_nn, max_lag, num_bins=NUM_BINS)
-    ax.loglog(x_nn, y_nn, marker='s', linestyle='-', color=cm.tab10(4), lw=1.2, label='Neural Network')
-
     # ── 6. Teoria e Output ────────────────────────────────────────────────────
     ax.loglog(lags, theory, color='black', lw=1.2, linestyle=':',
               label=rf'Theory $\tau^{{-0.5}}$')
+
+    ax.set_xlabel(r'Lag $\tau$')
+    ax.set_ylabel(r'ACF $C(\tau)$')
+    ax.legend(loc='upper right')
+    ax.grid(True, which='both', alpha=0.25)
+    fig.tight_layout()
+
+    os.makedirs(os.path.join('images', 'acf'), exist_ok=True)
+    fig.savefig(os.path.join('images', 'acf', 'acf_comparison.png'), dpi=300, bbox_inches='tight')
+    print(f"\nFigure saved to {os.path.join('images', 'acf', 'acf_comparison.png')}")
+    plt.show()
+
+    exit()
+
+    fig, ax = plt.subplots(figsize=(10, 6))
+
+    # Empirical
+    x_emp, y_emp = log_bin_acf(pooled_acf, max_lag, num_bins=NUM_BINS)
+    ax.loglog(x_emp, y_emp, marker='o', linestyle='-', color='black', lw=1.2, label='Empirical')
+
+    # LMF Mixture
+    x_lmf_mixture, y_lmf_mixture = log_bin_acf(pooled_lmf_mixture, max_lag, num_bins=NUM_BINS)
+    ax.loglog(x_lmf_mixture, y_lmf_mixture, marker='^', linestyle='-', color=cm.tab10(1), lw=1.2, label=r'LMF Mixture')
+
+    ax.loglog(lags, theory, color='black', lw=1.2, linestyle=':', label=rf'Theory $\tau^{{-0.5}}$')
 
     ax.set_xlabel(r'Lag $\tau$')
     ax.set_ylabel(r'ACF $C(\tau)$')
@@ -264,6 +312,6 @@ if __name__ == '__main__':
     fig.tight_layout()
 
     os.makedirs(os.path.join('images', 'acf'), exist_ok=True)
-    fig.savefig(os.path.join('images', 'acf', 'acf_comparison.png'), dpi=300, bbox_inches='tight')
-    print(f"\nFigure saved to {os.path.join('images', 'acf', 'acf_comparison.png')}")
+    fig.savefig(os.path.join('images', 'acf', 'acf_comparison_mixture.png'), dpi=300, bbox_inches='tight')
+    print(f"\nFigure saved to {os.path.join('images', 'acf', 'acf_comparison_mixture.png')}")
     plt.show()

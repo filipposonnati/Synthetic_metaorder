@@ -21,7 +21,7 @@ Uso:
 import numpy as np
 from numba import njit
 
-DEFAULT_PARAMS = dict(q=0.65, n_fast=1, alpha_f=3.0, alpha_s=1.5, lam_s=0.3, p_rand=0.1, p_burst=0.3, p_geom=0.6)
+DEFAULT_PARAMS = dict(q=0.76, n_fast=3, alpha_f=2.7, alpha_s=1.5, lam_s=0.31, p_rand=0.018, p_burst=0.23, p_geom=0.6)
 
 @njit(cache=True)
 def _sim(T, q, n_fast, alpha_f, alpha_s, lam_s, p_rand, p_burst, p_geom, seed):

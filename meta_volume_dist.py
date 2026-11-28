@@ -6,6 +6,15 @@ import os
 from scipy.optimize import curve_fit
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 
+plt.rcParams.update({
+    'font.size': 16,
+    'axes.titlesize': 22,
+    'axes.labelsize': 20,
+    'xtick.labelsize': 16,
+    'ytick.labelsize': 16,
+    'legend.fontsize': 15
+})
+
 # 1. Models for Fitting
 def power_law(x, A, alpha):
     return A * (x**-alpha)
@@ -15,7 +24,14 @@ def der_power_law(x, A, alpha):
 
 os.makedirs('images', exist_ok=True)
 input_dir = 'database/meta'
-paths = sorted([f for f in listdir(input_dir) if f.endswith('.csv')])
+paths = [
+    'meta_1.csv',
+    'meta_4_uniform.csv',
+    'meta_4_power_2.0.csv',
+    'meta_20_uniform.csv',
+    'meta_20_power_2.0.csv',
+    'meta_20_power_4.0.csv',
+]
 
 # Setup Figures
 fig2, ax2 = plt.subplots(figsize=(10, 7)) # Figure 2: Main Analysis + Border Zoom
@@ -84,7 +100,7 @@ for i, path in enumerate(paths):
 
     # FIGURE 2: Errorbars Main + Border Zoom (Solid colors)
     ax2.errorbar(x_m, y_d, xerr=x_e, yerr=y_e, fmt='o', color=color, markersize=4, 
-                 alpha=1.0, label=label_name, capsize=0, elinewidth=1.2)
+                 alpha=1.0, label=f'({label_name})', capsize=0, elinewidth=1.2)
     
     if len(xm_t) > 0:
         ax_ins.errorbar(xm_t, yd_t, xerr=xe_t, yerr=ye_t, fmt='o', color=color, markersize=5, 
@@ -96,10 +112,9 @@ for ax in [ax2, ax_ins]:
     ax.set_yscale('log')
     ax.grid(True, which="both", linestyle=':', alpha=0.5)
 
-ax2.set_xlabel(r'Volume $Q$', fontsize=14); ax2.set_ylabel(r'Density $P(Q)$', fontsize=14)
-ax2.legend(title="Datasets", loc='upper right', frameon=True)
-
-ax_ins.tick_params(labelsize=9)
+ax2.set_xlabel('Q')
+ax2.set_ylabel('P(Q)')
+ax2.legend(title="Configurations", loc='upper right', frameon=True)
 
 fig2.tight_layout()
 fig2.savefig('images/meta_volume_dist.png', dpi=300)

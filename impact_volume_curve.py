@@ -30,13 +30,13 @@ os.makedirs(output_dir, exist_ok=True)
 
 show_q_dist = True  # Flag to display Q distribution on the right axis
 
-model = 'lmf_emp_tim_param_0.3'
+#model = 'lmf_emp_tim_param_0.3'
 #model = 'var_1000'
 #model = 'tim_0.0_1000'
-#model = ''
+model = ''
 #model = 'iid_gaussian_tim_parametric_0.3_1000'
 
-algorithm = 's' # 'maitrier' or lmf
+algorithm = 'maitrier' # 'maitrier' or lmf
 
 dir = 'meta'
 if model != "":
@@ -44,7 +44,7 @@ if model != "":
 
 dir_path = os.path.join('database', dir)
 nb_traders = 20
-kind = 'uniform'
+kind = 'power'
 exponent = 2.0
 pareto_exp = 1.5
 
@@ -62,7 +62,7 @@ if algorithm == 'lmf':
 if algorithm == 's':
     conf = f's_{nb_traders}_lmf_{pareto_exp}'
 
-conf = 's_2_hmm_1.5'
+#conf = 's_2_hmm_1.5'
 
 path = 'meta_' + conf
 
@@ -249,6 +249,8 @@ ax1.set_yscale('log')
 ax1.set_xlabel(r'$Q$')
 ax1.set_ylabel(r'$I$', color='black')
 ax1.grid(True, which="both", ls="-", alpha=0.2)
+ax1.set_xlim([1e-6, 1e-2])
+ax1.set_ylim([1e-3, 1e-1])
 
 if show_q_dist and ax2 is not None:
     ax2.set_yscale('linear')  # Linear Y-axis for frequency counts

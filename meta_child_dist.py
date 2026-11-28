@@ -128,7 +128,7 @@ def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparis
             stem = f.stem.replace('meta_', '')
             all_data[stem] = load_data(dir_path, stem=stem)
 
-    colors, markers = plt.cm.tab10.colors, ['o', 's', '^', 'D', 'v', 'P', 'X', '*']
+    colors = plt.cm.tab10.colors
     pdf_dict = {}
 
     num_plots = 3 if show_ratio else 2
@@ -152,7 +152,7 @@ def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparis
         ax.grid(True, lw=0.5, ls='--', alpha=0.6)
 
     for i, (stem, (_, data)) in enumerate(all_data.items()):
-        kw = dict(ls='', marker=markers[i % len(markers)], ms=3, color=colors[i % len(colors)], label=stem.replace("_", " "))
+        kw = dict(ls='', marker='.', color=colors[i % len(colors)], label=f"({stem.replace('_', ' ')})")
         x_vals, counts, ccdf = get_pdf_ccdf(data)
 
         traders_key = stem.split('_')[0]
@@ -198,9 +198,7 @@ def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparis
             ax_pdf.plot(x_v, cnts, **kw_lmf)
             ax_ccdf.plot(x_v, ccdf_l, **kw_lmf)
 
-    axes_to_loop = axes if hasattr(axes, '__iter__') else [axes]
-    for ax in axes_to_loop:
-        ax.legend(framealpha=0.4)
+    ax_ccdf.legend(title="Configurations", title_fontsize=14)
 
     plt.tight_layout()
     output_dir = Path(f'images/meta_child_dist')
@@ -382,11 +380,12 @@ if __name__ == '__main__':
         {'nb_traders': 4, 'kind': 'uniform', 'exponent': 0.0},
         {'nb_traders': 4, 'kind': 'power', 'exponent': 2.0},
         {'nb_traders': 20, 'kind': 'uniform', 'exponent': 0.0},
-        {'nb_traders': 20, 'kind': 'power', 'exponent': 2.0}
+        {'nb_traders': 20, 'kind': 'power', 'exponent': 2.0},
+        {'nb_traders': 20, 'kind': 'power', 'exponent': 4.0}
     ]
 
-    #plot_all('meta', configs=my_configs)
-    #plot_all('meta', configs=my_configs, x_log=True)
+    plot_all('meta', configs=my_configs)
+    plot_all('meta', configs=my_configs, x_log=True)
 
     my_configs = [
         {'nb_traders': 1, 'kind': 'uniform', 'exponent': 0.0},
@@ -427,9 +426,8 @@ if __name__ == '__main__':
     sim_configs_to_compare = [
         {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': 'lmf', 'label': 'LMF'},
         {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': 's_mcmc_K1000_1.5_L10', 'label': 'LMF inverted 1000'},
-        {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': 's_mcmc_K300_1.5', 'label': 'LMF inverted 300'},
     ]
-
+    """
     compare_all_distributions(
         BASE_DIR, 
         real_config_list=real_configs_to_compare, 
@@ -437,6 +435,7 @@ if __name__ == '__main__':
         image_name='compare_lmf_inversion', 
         x_log=True
     )
+    """
     
     # Esegui l'analisi per singolo trader
     config_scelta = "20_uniform"

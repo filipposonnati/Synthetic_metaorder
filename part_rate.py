@@ -420,7 +420,7 @@ def _process_and_fit(sub_df, n_bins=51):
 
 def plot_impact_volume_by_fractions(dir_path, path, edges=None, min_nb_child=1, min_points=100,
                                     save_path='images/part_rate/impact_volume_fractions.png',
-                                    dist_save_path=None):
+                                    dist_save_path=None, pr_max=1.0):
     """
     Come plot_impact_volume_by_deciles, ma i gruppi sono fasce FISSE di participation rate
     (default [0.0, 0.1, ..., 1.0]) invece di quantili: ogni fascia può avere un numero diverso
@@ -431,6 +431,9 @@ def plot_impact_volume_by_fractions(dir_path, path, edges=None, min_nb_child=1, 
     edges = np.linspace(0.0, 1.0, 11) if edges is None else np.asarray(edges, dtype=float)
 
     df = _load_participation_df(dir_path, path, min_nb_child)
+
+    df = df[df['ParticipationRate'] < pr_max]
+
     if df.empty:
         print("Nessun dato valido disponibile.")
         return
@@ -502,7 +505,7 @@ def plot_impact_volume_by_fractions(dir_path, path, edges=None, min_nb_child=1, 
 
 def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1, 
                                   save_path='images/part_rate/impact_volume_deciles.png',
-                                  dist_save_path=None):
+                                  dist_save_path=None, pr_max=1.0):
     plt.rcParams.update({
         'font.size': 12,
         'axes.titlesize': 18,
@@ -532,6 +535,8 @@ def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1,
         return
 
     df_res['ParticipationRate'] = df_res['MetaVolume'] / df_res['TradedVolume']
+
+    df_res = df_res[df_res['ParticipationRate'] < pr_max]
 
     df_valid_pr = df_res.replace([np.inf, -np.inf], np.nan).dropna(subset=['ParticipationRate'])
     df_valid_pr = df_valid_pr[df_valid_pr['ParticipationRate'] > 0]
@@ -761,8 +766,8 @@ def fit_and_report(g, model_kind, title):
 
 
 if __name__ == '__main__':
-    model = ''
-    model = 'lmf_mix_emp_tim_param_0.3_b'
+    model = 'm'
+    #model = 'lmf_mix_emp_tim_param_0.3_b'
     #model = 'tim_param_0.3'
     #model = 'lmf_emp_tim_0.0'
     #model = 'tim_0.0'
@@ -771,11 +776,11 @@ if __name__ == '__main__':
     DIR = os.path.join('database', f'meta{"" if model == "" else f"_{model}"}')
 
     nb_traders = 20
-    kind = 'power'
+    kind = 'powernb'
     exp = '2.0'
     pareto_exp = 1.5
 
-    algorithm = 'lmf'
+    algorithm = 'maitrier'
 
     if algorithm == 'maitrier':
         if kind == 'uniform':
@@ -785,14 +790,21 @@ if __name__ == '__main__':
     elif algorithm == 'lmf':
         conf = 'lmf'
 
-    #conf = 's_mcmcmix_K1000_1.5_af3.26_L10_slow'
-    #conf = 'lmf_slow'
-    #conf = 's_match_K100_m20_s8'
     #conf = 's_lam0.3_hmmL_1.2'
+    #conf = 's_2_hmm_1.5'
+    #conf = 's_lam0.2-0.3-0.38_pf256_1.5_eps0-0.05-0.1_pfblk60000'
+    #conf = 's_pfmix_burst_q0.727136_pc0.406272_af3.01794_1.5'
+    #conf = 's_pfmix_burst_q0.76_pc0.24_af2.74_1.5'             # old
+    #conf = 's_pfmix_burst_q0.739194_pc0.229153_af2.86149_1.5'   # new
+    #conf = 's_pfmix_burst_fit'
+    #conf = 's_pfmix_burst_q0.735_pc0.4192_af3.39_1.5'           # try
+
 
     print(conf, model)
 
     THRESHOLD = 0.01
+
+    PR_MAX = 1.0 #0.99           # limite superiore (escluso) del participation rate; 1.0 = nessun suffisso nel nome cartella
 
     path = 'meta_' + conf
     PATH = f'meta_{conf}.csv'
@@ -808,6 +820,9 @@ if __name__ == '__main__':
     df_res['a'] = df_res['MetaVolume']
     df_res['b'] = df_res['MetaVolume'] / df_res['TradedVolume']
 
+    df_res = df_res[df_res['b'] < PR_MAX]
+
+
     REBIN_BINS = 31        # n. di edge della nuova griglia (sul solo range selezionato)
     REBIN_MIN_COUNT = 5    # n. minimo di campioni per tenere un bin ribinnato
 
@@ -817,10 +832,12 @@ if __name__ == '__main__':
     selected = grouped[mask_significance]          # bin originali selezionati (prima del rebinning)
 
     prefix = f'{model}_' if model != '' else ''
+    suffix = '' if PR_MAX == 1 else f'_prmax{PR_MAX:g}'
+    out_name = f'{prefix}{conf}{suffix}'
 
-    os.makedirs(f'images\\part_rate\\{prefix}{conf}', exist_ok=True)
+    os.makedirs(f'images\\part_rate\\{out_name}', exist_ok=True)
 
-    plot_histogram_2d(df_res, save_path=f'images\\part_rate\\{prefix}{conf}\\hist.png')
+    plot_histogram_2d(df_res, save_path=f'images\\part_rate\\{out_name}\\hist.png')
 
     # Fit 1: sui bin originali selezionati  -> fit.png
     popt, perr, r2 = fit_and_report(selected, MODEL_KIND, 'Fit sui bin selezionati (prima del rebinning)')
@@ -829,22 +846,23 @@ if __name__ == '__main__':
 
     # Figura 1: Superficie di fit (bin originali) e punti scartati
     plot_fit_surface(grouped, mask_significance, popt, perr, r2, model_kind=MODEL_KIND,
-                     save_path=f'images\\part_rate\\{prefix}{conf}\\fit.png')
+                     save_path=f'images\\part_rate\\{out_name}\\fit.png')
 
     # Figura 1b: superficie del fit rifatto sui soli punti ribinnati
     plot_fit_surface_selected(grouped, mask_significance, popt_r, perr_r, r2_r, model_kind=MODEL_KIND,
-                              save_path=f'images\\part_rate\\{prefix}{conf}\\fit_selected.png', rebinned=rebinned)
+                              save_path=f'images\\part_rate\\{out_name}\\fit_selected.png', rebinned=rebinned)
 
     # Figura 2: Istogramma 3D dei conteggi con colore basato sull'intensità
-    plot_count_bars(grouped, mask_significance, save_path=f'images\\part_rate\\{prefix}{conf}\\counts.png')
+    plot_count_bars(grouped, mask_significance, save_path=f'images\\part_rate\\{out_name}\\counts.png')
 
     plot_impact_volume_by_deciles(
         dir_path=dir_path,
         path=path,
         n_deciles=10,
         min_nb_child=1,
-        save_path=f'images/part_rate/{prefix}{conf}/impact_volume_deciles.png',
-        dist_save_path=f'images/part_rate/{prefix}{conf}/deciles_dist.png'
+        save_path=f'images/part_rate/{out_name}/impact_volume_deciles.png',
+        dist_save_path=f'images/part_rate/{out_name}/deciles_dist.png',
+        pr_max=PR_MAX
     )
 
     plot_impact_volume_by_fractions(
@@ -852,6 +870,7 @@ if __name__ == '__main__':
         path=path,
         edges=np.linspace(0.0, 1.0, 11),        # [0.0, 0.1, ..., 1.0]
         min_nb_child=1,
-        save_path=f'images/part_rate/{prefix}{conf}/impact_volume_fractions.png',
-        dist_save_path=f'images/part_rate/{prefix}{conf}/fractions_dist.png'
+        save_path=f'images/part_rate/{out_name}/impact_volume_fractions.png',
+        dist_save_path=f'images/part_rate/{out_name}/fractions_dist.png',
+        pr_max=PR_MAX
     )

@@ -189,7 +189,7 @@ def plot_stratified_impact(df, image_name, plot_range, n_bins=51):
 
 if __name__ == "__main__":
     model = ''
-    file_name_con_estensione = '20_uniform.csv'
+    file_name_con_estensione = '20_power_2.0.csv'
     function_clean = file_name_con_estensione.replace('.csv', '')
 
     folder_prefix = f"meta_tail_{model}" if model else "meta_tail"
@@ -220,35 +220,39 @@ if __name__ == "__main__":
 
         x_data = res_df.index.values
 
-        # --- Graph 2: Parameter Plots ---
-        print(f"Generazione grafico 2 (fit parametri originario): {img_prefix}{function_clean}_nbchild_fit.png")
-        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 10), sharex=True)
+        # --- Graph 2: Parameter Plots (Doppio asse Y) ---
+        print(f"Generazione grafico 2 (fit parametri): {img_prefix}{function_clean}_nbchild_fit.png")
+        fig, ax1 = plt.subplots(figsize=(9, 5.5))
 
-        # MIGLIORAMENTO: Barre d'errore rese più intense con colori saturi, spessore maggiore e capsize
-        ax1.errorbar(x_data, res_df['Y'], yerr=res_df['Ye'], fmt='.', color='blue', 
-                     ecolor='blue', elinewidth=1.5, capsize=3, label='Y')
-        ax1.set_ylabel('Y')
+        # Asse sinistro: Y
+        color_y = 'blue'
+        l1 = ax1.errorbar(x_data, res_df['Y'], yerr=res_df['Ye'], fmt='o', markersize=5,
+                          color=color_y, ecolor=color_y, elinewidth=1.5, capsize=3, label=r'$Y$')
+        ax1.set_xlabel('n')
+        ax1.set_ylabel(r'$Y$')
+        #ax1.tick_params(axis='y', labelcolor=color_y)
         ax1.set_xticks(x_data)
         ax1.set_xlim(1.5, max(x_data) + 0.5)
-        ax1.set_ylim(0.0, 2.0)
+        ax1.set_ylim(0.0, 1.0)
         ax1.tick_params(axis='x', rotation=45)
         ax1.grid(True, linestyle='--', alpha=0.7)
-        #ax1.legend()
 
-        # MIGLIORAMENTO: Barre d'errore rese più intense con colori saturi, spessore maggiore e capsize
-        ax2.errorbar(x_data, res_df['delta'], yerr=res_df['de'], fmt='.', color='tomato', 
-                     ecolor='tomato', elinewidth=1.5, capsize=3, label=r'$\delta$')
-        ax2.set_xlabel('n')
+        # Asse destro: delta
+        ax2 = ax1.twinx()
+        color_delta = 'tomato'
+        l2 = ax2.errorbar(x_data, res_df['delta'], yerr=res_df['de'], fmt='o', markersize=5,
+                          color=color_delta, ecolor=color_delta, elinewidth=1.5, capsize=3, label=r'$\delta$')
         ax2.set_ylabel(r'$\delta$')
-        ax2.set_xticks(x_data)
-        ax2.set_xlim(1.5, max(x_data) + 0.5)
+        #ax2.tick_params(axis='y', labelcolor=color_delta)
         ax2.set_ylim(0.0, 0.5)
-        ax2.tick_params(axis='x', rotation=45)
-        ax2.grid(True, linestyle='--', alpha=0.7)
-        #ax2.legend()
+
+        # Legenda unica combinata per entrambi gli assi
+        handles = [l1, l2]
+        labels = [h.get_label() for h in handles]
+        ax1.legend(handles, labels, loc='upper left', frameon=True)
 
         plt.tight_layout()
-        plt.savefig(f"images/{img_prefix}{function_clean}_nbchild_fit.png")
+        plt.savefig(f"images/{img_prefix}{function_clean}_nbchild_fit.png", dpi=150)
         plt.close()
         
         print("Operazione completata con successo.")

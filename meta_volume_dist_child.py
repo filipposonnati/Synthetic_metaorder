@@ -5,6 +5,15 @@ import os
 from scipy.optimize import curve_fit
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 
+plt.rcParams.update({
+    'font.size': 16,
+    'axes.titlesize': 22,
+    'axes.labelsize': 20,
+    'xtick.labelsize': 16,
+    'ytick.labelsize': 16,
+    'legend.fontsize': 15
+})
+
 # 1. Models for Fitting
 def power_law(x, A, alpha):
     return A * (x**-alpha)
@@ -101,9 +110,9 @@ for ax in [ax2, ax_ins]:
     ax.set_yscale('log')
     ax.grid(True, which="both", linestyle=':', alpha=0.5)
 
-ax2.set_xlabel(r'Volume $Q$', fontsize=14); ax2.set_ylabel(r'Density $P(Q)$', fontsize=14)
-ax2.legend(title="Child Counts", loc='upper right', frameon=True, fontsize='small', ncol=1 if len(table_results) < 10 else 2)
-ax_ins.tick_params(labelsize=9)
+ax2.set_xlabel('Q')
+ax2.set_ylabel('P(Q | n)')
+ax2.legend(title="n", loc='upper right', frameon=True, fontsize='small', ncol=1 if len(table_results) < 10 else 2)
 
 fig2.tight_layout()
 fig2.savefig('images/meta_volume_dist_child.png', dpi=300)

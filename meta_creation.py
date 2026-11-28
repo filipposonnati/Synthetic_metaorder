@@ -8,11 +8,12 @@ from os import listdir
 import methods
 import gc
 
-model = 'lmf_mix_emp_tim_param_0.3'
+#model = 'lmf_mix_emp_tim_param_0.3'
 #model = 'var_1000'
 #model = 'tim_0.0'
-model = 'gaussian_emp_tim_param_0.3'
+#model = 'gaussian_emp_tim_param_0.3'
 #model = 'iid_gaussian_tim_param_0.3'
+model = ''
 
 iterations = 1  # Added iterations variable with default value of 10
 n_filter = 2
@@ -32,7 +33,7 @@ if not os.path.exists(meta_dir):
 paths = np.array(listdir(data_dir))
 
 nb_traders = 20
-kind = 'power'
+kind = 'powerscipy'
 exponent = 2.0
 
 if nb_traders == 1:
