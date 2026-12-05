@@ -11,7 +11,7 @@ from pathlib import Path
 
 model = ''
 nb_traders = 20
-kind = 'power'
+kind = 'powernb'
 exponent = 2.0
 
 dir = f'database\\{f"data_{model}" if model else "data"}'

@@ -51,17 +51,14 @@ TAIL_MIN = 10                                # coda: bin con centro in [TAIL_MIN
 TAIL_EXP = 0.5                               # esponente teorico della coda (= alpha_s - 1)
 
 NAMES = ['q', 'n_fast', 'alpha_f', 'lam_s', 'p_rand', 'p_burst', 'alpha_s']
-LO = np.array([0.2, 2, 2.0, 0.15, 0.0, 0.0, ALPHA_S])
-HI = np.array([0.9, 10, 5.0, 0.33, 0.3, 0.7, ALPHA_S])
+LO = np.array([0.2, 4, 2.0, 0.15, 0.0, 0.0, ALPHA_S])
+HI = np.array([0.9, 4, 5.0, 0.33, 0.3, 0.7, ALPHA_S])
 
 # Per ogni modello: parametri fissati e liberi (indici in NAMES)
 MODELS = {
-    'full':         dict(label='LMF mixture (slow + fast + burst)',
-                         fixed={}, free=[0, 2, 3, 4, 5], color='tab:red', ls='-'),
-    'lambda+burst': dict(label=r'$\lambda$-model + burst (no fast)',
-                         fixed={0: 0.0, 1: 1, 2: 3.0}, free=[3, 4, 5], color='tab:green', ls='--'),
-    'fast+slow':    dict(label='slow + fast, no burst',
-                         fixed={5: 0.0}, free=[0, 2, 3, 4], color='tab:purple', ls='-.'),
+    'full':         dict(label='LMF mixture (slow + fast + burst)', fixed={}, free=[0, 2, 3, 4, 5], color='tab:red', ls='-'),
+    #'lambda+burst': dict(label=r'$\lambda$-model + burst (no fast)', fixed={0: 0.0, 1: 1, 2: 3.0}, free=[3, 4, 5], color='tab:green', ls='--'),
+    #'fast+slow':    dict(label='slow + fast, no burst', fixed={5: 0.0}, free=[0, 2, 3, 4], color='tab:purple', ls='-.'),
 }
 
 

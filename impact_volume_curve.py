@@ -28,7 +28,7 @@ def linear_model(log_x, slope, intercept):
 output_dir = os.path.join('images', 'impact_volume_curve')
 os.makedirs(output_dir, exist_ok=True)
 
-show_q_dist = True  # Flag to display Q distribution on the right axis
+show_q_dist = False  # Flag to display Q distribution on the right axis
 
 #model = 'lmf_emp_tim_param_0.3'
 #model = 'var_1000'
@@ -44,7 +44,7 @@ if model != "":
 
 dir_path = os.path.join('database', dir)
 nb_traders = 20
-kind = 'power'
+kind = 'powernb'
 exponent = 2.0
 pareto_exp = 1.5
 
@@ -62,7 +62,7 @@ if algorithm == 'lmf':
 if algorithm == 's':
     conf = f's_{nb_traders}_lmf_{pareto_exp}'
 
-#conf = 's_2_hmm_1.5'
+conf = 's_pfmixlam_burst_q0.665_pc0.241_lf0.196_af2.9_1.4'
 
 path = 'meta_' + conf
 
@@ -71,8 +71,8 @@ path = 'meta_' + conf
 # ==========================================
 ranges_config = [
     {'min_val': 1, 'op': '>', 'label': r'$n > 1$', 'marker': 'o', 'color': 'tab:blue'},
-    #{'min_val': 5,  'op': '>=', 'label': r'$n \geq 5$',  'marker': 's', 'color': 'tab:orange'},
-    #{'min_val': 10, 'op': '>=', 'label': r'$n \geq 10$', 'marker': '^', 'color': 'tab:green'}
+    {'min_val': 5,  'op': '>=', 'label': r'$n \geq 5$',  'marker': 's', 'color': 'tab:orange'},
+    {'min_val': 10, 'op': '>=', 'label': r'$n \geq 10$', 'marker': '^', 'color': 'tab:green'}
 ]
 
 fig, ax1 = plt.subplots(figsize=(10, 7))

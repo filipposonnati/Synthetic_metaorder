@@ -25,7 +25,7 @@ iterations = 1             # ripetizioni per giorno (nuova assegnazione casuale 
 n_filter = 2               # tiene i metaordini con NbChild >= n_filter (il notebook tiene NbChild > 1)
 
 nb_traders = 20
-kind = 'powerpareto'           # 'uniform' | 'power' (Zipf) | 'powerpareto' | 'powerscipy' | 'powernb' (come il notebook)
+kind = 'power'           # 'uniform' | 'power' (Zipf) | 'powerpareto' | 'powerscipy' | 'powernb' (come il notebook)
 exponent = 2.0             # con 'powernb' viene troncato a intero, come nel notebook
 
 persist_weights = True     # True: pesi dei trader estratti una sola volta per tutto il dataset (notebook)

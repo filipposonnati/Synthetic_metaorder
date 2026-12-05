@@ -10,6 +10,15 @@ from series_binary_ar import generate_ar_p_binary_sequence
 from lmf import simulate_lmf, simulate_lmf_lambda
 from lmf_mixture_burst import simulate_lmf_mixture
 
+plt.rcParams.update({
+    'font.size': 12,
+    'axes.titlesize': 20,
+    'axes.labelsize': 16,
+    'xtick.labelsize': 12,
+    'ytick.labelsize': 12,
+    'legend.fontsize': 14
+})
+
 def compute_run_length_distribution(sequence: List[int]) -> Dict[int, int]:
     """
     Computes the run-length distribution of a binary sequence.
@@ -39,11 +48,12 @@ def plot_run_length_distributions(
     labels: Union[str, List[str]] = None,
     log_scale: Union[bool, str] = 'both',
     density: bool = True,
-    name = 'run_length_distribution'
+    name = 'run_length_distribution',
+    show_residuals: bool = False
 ):
     """
     Plots one or multiple run-length distributions as raw counts or density
-    with an aligned log-ratio subplot underneath comparing all models to the first dataset.
+    with an optional aligned log-ratio subplot underneath comparing all models to the first dataset.
     
     Supports log_scale=True (log-log), log_scale=False (semi-log y), or log_scale='both'.
     """
@@ -74,23 +84,27 @@ def plot_run_length_distributions(
     scales_to_plot = [False, True] if log_scale == 'both' else [log_scale]
     
     for current_log_scale in scales_to_plot:
-        # Create a 2-row layout: top for main distribution, bottom for log-ratios
-        fig, (ax_main, ax_res) = plt.subplots(
-            2, 1, 
-            figsize=(10, 8), 
-            sharex=True, 
-            gridspec_kw={'height_ratios': [3, 1]}
-        )
-        
-        # Draw a horizontal baseline at 0 for reference (log10(1) = 0 means Model == Real)
-        ax_res.axhline(0, color='gray', linestyle='--', alpha=0.6)
+        if show_residuals:
+            # Create a 2-row layout: top for main distribution, bottom for log-ratios
+            fig, (ax_main, ax_res) = plt.subplots(
+                2, 1, 
+                figsize=(10, 8), 
+                sharex=True, 
+                gridspec_kw={'height_ratios': [3, 1]}
+            )
+            
+            # Draw a horizontal baseline at 0 for reference (log10(1) = 0 means Model == Real)
+            ax_res.axhline(0, color='gray', linestyle='--', alpha=0.6)
+        else:
+            fig, ax_main = plt.subplots(figsize=(10, 6))
+            ax_res = None
         
         for i, (label, (sorted_lengths, frequencies)) in enumerate(zip(labels, processed_data)):
             # Plot main distribution
             ax_main.plot(sorted_lengths, frequencies, marker='o', linestyle='-', alpha=0.7, label=label)
             
             # Compute and plot log-ratio for all datasets compared to Real Data (index > 0)
-            if i > 0:
+            if show_residuals and i > 0:
                 ratio_lengths = []
                 log_ratios = []
                 for length, freq in zip(sorted_lengths, frequencies):
@@ -111,10 +125,13 @@ def plot_run_length_distributions(
         ax_main.grid(True, which="both", linestyle="--", alpha=0.5)
         ax_main.legend(fontsize=10)
         
-        # Formatting Bottom Log-Ratio Plot
-        ax_res.set_xlabel("Run Length", fontsize=12)
-        ax_res.set_ylabel("Log Ratio\nlog10(Model / Real)", fontsize=10)
-        ax_res.grid(True, which="both", linestyle="--", alpha=0.5)
+        if show_residuals:
+            # Formatting Bottom Log-Ratio Plot
+            ax_res.set_xlabel("Run Length", fontsize=12)
+            ax_res.set_ylabel("Log Ratio\nlog10(Model / Real)", fontsize=10)
+            ax_res.grid(True, which="both", linestyle="--", alpha=0.5)
+        else:
+            ax_main.set_xlabel("Run Length", fontsize=12)
         
         # Adjust X scale globally (propagates automatically because sharex=True)
         if current_log_scale:
@@ -124,9 +141,9 @@ def plot_run_length_distributions(
 
         # Save to cross-platform paths based on the current scale mode
         if current_log_scale:
-            fig.savefig(os.path.join('images', 'run_length_dist', f'{name}_loglog.png'))
+            fig.savefig(os.path.join('images', 'run_length_dist', f'{name}_loglog.png'), dpi=300)
         else:
-            fig.savefig(os.path.join('images', 'run_length_dist', f'{name}.png'))
+            fig.savefig(os.path.join('images', 'run_length_dist', f'{name}.png'), dpi = 300)
             
         plt.close(fig)
 
@@ -190,13 +207,11 @@ if __name__ == "__main__":
     lmf_signs_mixture, _, _ = simulate_lmf_mixture(10_000_000, **parameters)
     lmf_rld_mixture = compute_run_length_distribution(lmf_signs_mixture)
 
-    """
     plot_run_length_distributions(
-        distributions=[rld, rld_ar, gaussian_rld, lmf_rld_lambda_15_03, lmf_rld_100],
-        labels=["Real Data", "AR", "Gaussian", r"LMF $\lambda$ = 0.3 $\alpha$ = 1.5", r"LMF N = 100 $\alpha$ = 1.5"],
+        distributions=[rld, lmf_rld_lambda_15_03, lmf_rld_100],
+        labels=["Real Data", r"LMF $\lambda$ = 0.3 $\alpha$ = 1.5", r"LMF N = 100 $\alpha$ = 1.5"],
         log_scale='both', name='run_length_distribution'
     )
-    """
 
     plot_run_length_distributions(
         distributions=[rld, gaussian_rld, lmf_rld_lambda_15_03, lmf_rld_mixture],

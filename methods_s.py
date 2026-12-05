@@ -11,6 +11,7 @@ from scipy.special import zeta, gammaln
 
 import smc_lambda
 import smc_mixture
+import smc_mixture_lambda
 
 """
 METHODS_S
@@ -42,6 +43,12 @@ MODELLI
                      appartengono al metaordine; 'herd': le copie sono ordini autonomi ('Noise').
                      Parametri in pfm_params (dict; vedi smc_mixture.default_params), eventualmente
                      stimati con learn_pfm_params. Aggiunge la colonna Class ('slow'/'fast'/'noise').
+  mode='pf_mixture_lambda'
+                     come 'pf_mixture' ma per lmf_mixture_burst_lambda: la popolazione veloce non e' piu'
+                     a pool fisso, ma un secondo lambda-model (arrivo con prob. lam_f, Pareto(alpha_f)).
+                     Filtro a particelle in smc_mixture_lambda.py; parametri in pfml_params (q, p_rand,
+                     lam_s, lam_f, alpha_f, pc, p_geom; alpha_s = pareto_exp), eventualmente stimati
+                     con learn_pfml_params. Aggiunge la colonna Class ('slow'/'fast'/'noise').
   mode='mcmc'        ricostruzione per "linking": ogni trade sceglie un predecessore dello stesso
                      segno (o nessuno) e le catene sono i metaordini. Modello con normalizzazione:
                      al passo t viene eseguito un metaordine aperto (peso lam(eta'), eta' = trade
@@ -1621,6 +1628,25 @@ def learn_pfm_params(paths, data_dir, init=None, free=('q', 'p_rand', 'lam_s', '
     return p
 
 
+def learn_pfml_params(paths, data_dir, init=None,
+                      free=('q', 'p_rand', 'lam_s', 'lam_f', 'alpha_f', 'pc', 'p_geom'),
+                      fit_len=30000, n_particles=96, maxiter=400):
+    """Come learn_pfm_params, per il modello pf_mixture_lambda (lenta e veloce entrambe lambda-model):
+    stima per massima verosimiglianza (smc_mixture_lambda.fit_params) i parametri su alcuni file; quelli fuori
+    da `free` restano a `init` (es. alpha_s = pareto_exp). Ritorna il dict da passare a
+    generate(mode='pf_mixture_lambda', pfml_params=...)."""
+    sg_all = []
+    for pth in paths:
+        tr = pd.read_csv(f"{data_dir}\\{pth}", header=None)
+        order = np.argsort(np.array(tr[0]), kind='stable')
+        sg_all.append(np.sign(np.array(tr[3])[order]))
+    sg_all = np.concatenate(sg_all)
+    print(f"[pf_mixture_lambda] stima parametri su {len(paths)} file, {len(sg_all)} trade")
+    p, _ = smc_mixture_lambda.fit_params(sg_all, init=init, free=free, fit_len=fit_len,
+                                         n_particles=n_particles, maxiter=maxiter)
+    return p
+
+
 # ----------------------------------------------------------------------------
 # GENERATE
 # ----------------------------------------------------------------------------
@@ -1630,7 +1656,9 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
              mcmc_K=100, mcmc_em=30, mcmc_sweeps=40, mcmc_stat=10, mcmc_final=200,
              mcmc_rho=0.6, mcmc_relearn=False, mcmc_burst_dt=0.0, mcmc_alpha_f=3.26,
              pf_particles=256, pf_grid_particles=64, pf_block=60000, pf_max_pool=64,
-             pfm_params=None, pfm_copy='burst', pfm_particles=256, pfm_block=40000, pfm_max_pool=64):
+             pfm_params=None, pfm_copy='burst', pfm_particles=256, pfm_block=40000, pfm_max_pool=64,
+             pfml_params=None, pfml_copy='burst', pfml_particles=256, pfml_block=40000,
+             pfml_max_pool=64, pfml_max_pool_fast=32):
     """
     Genera i metaordini da un file di trade e calcola impatto/volume parziali e totali.
 
@@ -1641,11 +1669,16 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
     pareto_exp : float    esponente della Pareto della lunghezza (n. di figli) dei metaordini
     start_id : int        offset per gli id dei metaordini
     data_dir : str        cartella dei dati
-    mode : 'hmm' | 'hmm_pareto' | 'hmm_lambda' | 'pf_lambda' | 'pf_mixture' | 'mcmc' | 'mcmc_mixture' | 'truth'   (vedi docstring del modulo)
+    mode : 'hmm' | 'hmm_pareto' | 'hmm_lambda' | 'pf_lambda' | 'pf_mixture' | 'pf_mixture_lambda' | 'mcmc' | 'mcmc_mixture' | 'truth'   (vedi docstring del modulo)
     pfm_params : dict o lista di dict   (pf_mixture) parametri del modello (q, p_rand, lam_s, alpha_f, alpha_s, pc, p_geom, n_fast);
                           una lista = griglia, scelta per verosimiglianza per blocco
     pfm_copy : 'burst' | 'herd'   (pf_mixture) etichettatura delle copie
     pfm_particles, pfm_block, pfm_max_pool : (pf_mixture) particelle, trade per blocco, pool massimo
+    pfml_params : dict o lista di dict   (pf_mixture_lambda) parametri del modello (q, p_rand, lam_s, lam_f, alpha_f,
+                          alpha_s, pc, p_geom); una lista = griglia, scelta per verosimiglianza per blocco
+    pfml_copy : 'burst' | 'herd'   (pf_mixture_lambda) etichettatura delle copie
+    pfml_particles, pfml_block : (pf_mixture_lambda) particelle e trade per blocco
+    pfml_max_pool, pfml_max_pool_fast : (pf_mixture_lambda) pool massimo dei metaordini lenti / veloci per particella
     pf_particles : int    (pf_lambda) n. di particelle del run finale (<= 65535)
     pf_grid_particles : int   (pf_lambda) n. di particelle per i run della griglia (lam, eps)
     pf_block : int        (pf_lambda) trade per blocco; memoria ~ pf_block * pf_particles * 6 byte
@@ -1675,8 +1708,10 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
     metaorders_agg : pd.DataFrame   statistiche aggregate per metaordine
     sorted_trades : pd.DataFrame    trade con le feature calcolate
     """
-    if mode not in ('hmm', 'hmm_pareto', 'hmm_lambda', 'pf_lambda', 'pf_mixture', 'mcmc', 'mcmc_mixture', 'truth'):
-        raise ValueError("mode deve essere 'hmm', 'hmm_pareto', 'hmm_lambda', 'pf_lambda', 'pf_mixture', 'mcmc', 'mcmc_mixture' o 'truth'")
+    if mode not in ('hmm', 'hmm_pareto', 'hmm_lambda', 'pf_lambda', 'pf_mixture', 'pf_mixture_lambda',
+                    'mcmc', 'mcmc_mixture', 'truth'):
+        raise ValueError("mode deve essere 'hmm', 'hmm_pareto', 'hmm_lambda', 'pf_lambda', 'pf_mixture', "
+                         "'pf_mixture_lambda', 'mcmc', 'mcmc_mixture' o 'truth'")
 
     trades = pd.read_csv(f"{data_dir}\\{path}", header=None)
     t = np.array(trades[0])
@@ -1788,11 +1823,18 @@ def generate(path, nb_traders, pareto_exp, start_id=0, data_dir='database\\data'
                 trades['sign'].to_numpy(), dcodes, pp, copy_mode=pfm_copy, n_particles=pfm_particles,
                 block_size=pfm_block, max_pool=pfm_max_pool)
             trades['_cls'] = np.where(cls_pf > 0, 1, 0).astype(np.int8)       # 0 = lenta, 1 = veloce
+        elif mode == 'pf_mixture_lambda':
+            # filtro a particelle: lenta E veloce lambda-model (vedi smc_mixture_lambda.py)
+            pp = pfml_params if pfml_params is not None else dict(alpha_s=float(pareto_exp))
+            tr_idx, mid_raw, noise, cls_pf, _ = smc_mixture_lambda.assign_pf_mixture_lambda(
+                trades['sign'].to_numpy(), dcodes, pp, copy_mode=pfml_copy, n_particles=pfml_particles,
+                block_size=pfml_block, max_pool=pfml_max_pool, max_pool_fast=pfml_max_pool_fast)
+            trades['_cls'] = np.where(cls_pf > 0, 1, 0).astype(np.int8)       # 0 = lenta, 1 = veloce
         else:
             tr_idx, mid_raw, noise = _assign_hmm(
                 trades['sign'].to_numpy(), dcodes, mode, float(pareto_exp), n_types,
                 _as_list(nb_traders), _as_list(eps), _as_list(lam), block_size, max_pool)
-        if mode in ('hmm_lambda', 'pf_lambda', 'pf_mixture', 'mcmc', 'mcmc_mixture'):
+        if mode in ('hmm_lambda', 'pf_lambda', 'pf_mixture', 'pf_mixture_lambda', 'mcmc', 'mcmc_mixture'):
             labels = 'Meta ' + pd.Series(mid_raw).astype(str)
         else:
             labels = 'Trader ' + pd.Series(tr_idx + 1).astype(str)

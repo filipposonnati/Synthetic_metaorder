@@ -95,9 +95,9 @@ def load_model_data(model, file_name_con_estensione, min_child=2):
     """Load and clean data for a given model ('' means real data)."""
     folder_prefix = f"meta_{model}" if model else "meta"
     if os.path.exists(os.path.join("database", folder_prefix, f"meta_{file_name_con_estensione}_{min_child}")):
-        path = os.path.join("database", folder_prefix, f"meta_{file_name_con_estensione}_{min_child}")
+        path = os.path.join("database", folder_prefix, f"meta_{file_name_con_estensione}_{min_child}.csv")
     else:
-        path = os.path.join("database", folder_prefix, f"meta_{file_name_con_estensione}")
+        path = os.path.join("database", folder_prefix, f"meta_{file_name_con_estensione}.csv")
     # Legge solo le colonne necessarie
     data = pd.read_csv(path, usecols=['NbChild', 'MetaVolume', 'MetaImpact'])
     data = data[data['MetaVolume'] > 0]   # come in impact_volume_curve.py
@@ -107,20 +107,40 @@ def model_display_name(model):
     """Human-readable label for a model string."""
     return "Real data" if model == '' else model
 
-def process_model(model, file_name_con_estensione, min_child, n_bins):
+def config_display_name(file_name_con_estensione, model):
+    """Human-readable label for a (filename, model) pair."""
+    model_label = model_display_name(model)
+    file_clean = file_name_con_estensione.replace('.csv', '')
+    return f"{file_clean} | {model_label}"
+
+def _unpack_config(cfg):
+    """Normalizza una configurazione in (filename, model, label).
+    label e' opzionale: se manca (None) si usa l'etichetta automatica.
+    Formati accettati:
+      - dict:  {'filename': ..., 'model': ..., 'label': ...}
+      - tupla: (filename, model) oppure (filename, model, label)
+    """
+    if isinstance(cfg, dict):
+        return cfg['filename'], cfg['model'], cfg.get('label')
+    if len(cfg) >= 3:
+        return cfg[0], cfg[1], cfg[2]
+    return cfg[0], cfg[1], None
+
+def process_model(model, file_name_con_estensione, min_child, n_bins, label=None):
     """
     Carica, binna e fitta UNA configurazione. Restituisce solo il record leggero
     (grouped, grouped_fit, fit) oppure None. Il dataframe grezzo vive solo qui
     dentro e viene rilasciato all'uscita dalla funzione.
+    Se `label` e' dato, viene usato come etichetta in legenda al posto di quella automatica.
     """
-    label_base = model_display_name(model)
+    label_base = label if label else config_display_name(file_name_con_estensione, model)
     try:
         df = load_model_data(model, file_name_con_estensione, min_child)
     except FileNotFoundError:
-        print(f"[WARNING] File not found for model='{model}', skipping.")
+        print(f"[WARNING] File not found for filename='{file_name_con_estensione}', model='{model}', skipping.")
         return None
     except Exception as e:
-        print(f"[WARNING] Could not load model='{model}': {e}, skipping.")
+        print(f"[WARNING] Could not load filename='{file_name_con_estensione}', model='{model}': {e}, skipping.")
         return None
 
     res = bin_data(df, n_bins)
@@ -135,7 +155,7 @@ def process_model(model, file_name_con_estensione, min_child, n_bins):
     gc.collect()
 
     if res is None:
-        print(f"[WARNING] Binning failed for model='{model}', skipping.")
+        print(f"[WARNING] Binning failed for filename='{file_name_con_estensione}', model='{model}', skipping.")
         return None
     grouped, q_bins = res
 
@@ -158,17 +178,28 @@ def process_model(model, file_name_con_estensione, min_child, n_bins):
         print(f"[{label_base}] Fit failed, skipping.")
         return None
 
-    return dict(model=model, label=label_base, grouped=grouped, grouped_fit=grouped_high_freq, fit=fit,
-                q_counts=q_counts, q_bins=q_bins)
+    return dict(
+        filename=file_name_con_estensione,
+        model=model,
+        label=label_base,
+        custom_label=bool(label),
+        grouped=grouped,
+        grouped_fit=grouped_high_freq,
+        fit=fit,
+        q_counts=q_counts,
+        q_bins=q_bins,
+    )
 
 
-def plot_aggregate_comparison(file_name_con_estensione, models, image_name,
+def plot_aggregate_comparison(configs, image_name,
                               n_bins=51, vertical_shift=10.0, min_child=2,
-                              show_q_dist=False):
+                              show_q_dist=False, show_inset=True):
+    """show_inset: True = disegna l'inset con lo zoom sui punti/fit, False = nessuno zoom."""
     records = []
 
-    for model in models:
-        rec = process_model(model, file_name_con_estensione, min_child, n_bins)
+    for cfg in configs:
+        file_name_con_estensione, model, label = _unpack_config(cfg)
+        rec = process_model(model, file_name_con_estensione, min_child, n_bins, label=label)
         if rec is not None:
             records.append(rec)
 
@@ -201,8 +232,8 @@ def plot_aggregate_comparison(file_name_con_estensione, models, image_name,
     else:
         ax1.set_xlabel(r'$Q$')
 
-    print(f"\n{'Rank':>5}  {'Model':<20}  {'delta':>7}  {'shift':>8}")
-    print("-" * 50)
+    print(f"\n{'Rank':>5}  {'Config':<38}  {'delta':>7}  {'shift':>8}")
+    print("-" * 68)
 
     for rank, (rec, color) in enumerate(zip(records, palette)):
         shift_exp = n - 1 - rank
@@ -212,14 +243,17 @@ def plot_aggregate_comparison(file_name_con_estensione, models, image_name,
         Y, delta, Y_err, delta_err, r2 = rec['fit']
         label_base = rec['label']
 
-        print(f"{rank:>5}  {label_base:<20}  {delta:>7.3f}  ×{shift:>7.2f}")
+        # Label custom: usata cosi' com'e'. Label automatica: formattata come prima.
+        display = label_base if rec['custom_label'] else label_base.replace('_', ' ').capitalize()
+
+        print(f"{rank:>5}  {label_base:<38}  {delta:>7.3f}  ×{shift:>7.2f}")
 
         x_line = np.logspace(
             np.log10(grouped_fit['MetaVolume_mean'].min()),
             np.log10(grouped_fit['MetaVolume_mean'].max()), 200
         )
         shift_str = rf" ($\times {vertical_shift:.0f}^{{{shift_exp}}}$)" if shift_exp != 0 and vertical_shift != 1.0 else ""
-        fit_label = (rf"{label_base.replace('_', ' ').capitalize()}: "
+        fit_label = (rf"{display}: "
                      rf"$\delta={delta:.2f} \pm {delta_err:.2f}$, $R^2={r2:.3f}$" + shift_str)
 
         ax1.plot(
@@ -233,7 +267,7 @@ def plot_aggregate_comparison(file_name_con_estensione, models, image_name,
             ax2.step(
                 edges[:-1], rec['q_counts'], where='post',
                 color=color, linewidth=2.0,
-                label=rf"{label_base.replace('_', ' ').capitalize()}"
+                label=display
             )
 
         y_line = (Y * shift) * (x_line**(delta))
@@ -249,35 +283,36 @@ def plot_aggregate_comparison(file_name_con_estensione, models, image_name,
             y_pts=grouped_fit['MetaImpact_mean'].values * shift,
         ))
 
-    print("-" * 50)
+    print("-" * 68)
 
     # --- Inset sul grafico principale (ax1) ---
-    x_lo = min(it['x_line'].min() for it in inset_items)
-    x_hi = max(it['x_line'].max() for it in inset_items)
-    y_lo = min(min(it['y_line'].min(), it['y_pts'].min()) for it in inset_items)
-    y_hi = max(max(it['y_line'].max(), it['y_pts'].max()) for it in inset_items)
-    x_lo, x_hi = x_lo / 1.15, x_hi * 1.15
-    y_lo, y_hi = y_lo / 1.15, y_hi * 1.15
+    if show_inset:
+        x_lo = min(it['x_line'].min() for it in inset_items)
+        x_hi = max(it['x_line'].max() for it in inset_items)
+        y_lo = min(min(it['y_line'].min(), it['y_pts'].min()) for it in inset_items)
+        y_hi = max(max(it['y_line'].max(), it['y_pts'].max()) for it in inset_items)
+        x_lo, x_hi = x_lo / 1.15, x_hi * 1.15
+        y_lo, y_hi = y_lo / 1.15, y_hi * 1.15
 
-    axins = ax1.inset_axes([0.52, 0.07, 0.45, 0.35])
-    axins.set_xscale("log")
-    axins.set_yscale("log")
-    for it in inset_items:
-        axins.plot(it['x_pts'], it['y_pts'], marker='o', linestyle='',
-                   color=it['color'], markersize=4)
-        axins.plot(it['x_line'], it['y_line'], linestyle='--', linewidth=1.8,
-                   color=it['color'], solid_capstyle='butt')
-    axins.set_xlim(x_lo, x_hi)
-    axins.set_ylim(y_lo, y_hi)
-    for axis in (axins.xaxis, axins.yaxis):
-        axis.set_major_locator(mticker.LogLocator(base=10, subs=(1.0, 2.0, 5.0), numticks=20))
-        axis.set_major_formatter(mticker.LogFormatterSciNotation(base=10, labelOnlyBase=False))
-        axis.set_minor_locator(mticker.NullLocator())
-        axis.set_minor_formatter(mticker.NullFormatter())
-    axins.tick_params(labelsize=8)
-    axins.grid(True, which='both', linewidth=0.6, alpha=0.6)
-    axins.set_facecolor('white')
-    ax1.indicate_inset_zoom(axins, edgecolor='black', alpha=0.8)
+        axins = ax1.inset_axes([0.52, 0.07, 0.45, 0.35])
+        axins.set_xscale("log")
+        axins.set_yscale("log")
+        for it in inset_items:
+            axins.plot(it['x_pts'], it['y_pts'], marker='o', linestyle='',
+                       color=it['color'], markersize=4)
+            axins.plot(it['x_line'], it['y_line'], linestyle='--', linewidth=1.8,
+                       color=it['color'], solid_capstyle='butt')
+        axins.set_xlim(x_lo, x_hi)
+        axins.set_ylim(y_lo, y_hi)
+        for axis in (axins.xaxis, axins.yaxis):
+            axis.set_major_locator(mticker.LogLocator(base=10, subs=(1.0, 2.0, 5.0), numticks=20))
+            axis.set_major_formatter(mticker.LogFormatterSciNotation(base=10, labelOnlyBase=False))
+            axis.set_minor_locator(mticker.NullLocator())
+            axis.set_minor_formatter(mticker.NullFormatter())
+        axins.tick_params(labelsize=8)
+        axins.grid(True, which='both', linewidth=0.6, alpha=0.6)
+        axins.set_facecolor('white')
+        ax1.indicate_inset_zoom(axins, edgecolor='black', alpha=0.8)
 
     # --- Legende e Griglie per entrambi i pannelli ---
     handles1, labels1 = ax1.get_legend_handles_labels()
@@ -289,6 +324,9 @@ def plot_aggregate_comparison(file_name_con_estensione, models, image_name,
         ax2.legend(handles2, labels2, loc='upper left', bbox_to_anchor=(0.0, 1.0), ncol=1)
         ax2.grid(True, which='both', linewidth=1.0, alpha=0.7)
 
+    #plt.xlim(1e-6, 1e-2)
+    #plt.ylim(2e-3, 3e-2)
+
     plt.tight_layout()
     plt.savefig(os.path.join('images', f'{image_name}.png'), dpi=150, bbox_inches='tight')
     plt.close()
@@ -297,17 +335,23 @@ def plot_aggregate_comparison(file_name_con_estensione, models, image_name,
     return records
 
 if __name__ == "__main__":
-    file_name_con_estensione = '20_power_2.0.csv'
-    function_clean = file_name_con_estensione.replace('.csv', '')
-
-    #models = ['', 'tim_1.0_1000', 'tim_0.5_1000', 'tim_0.0_1000']
-    #models = ['', 'tim_param_1.0_1000', 'tim_param_0.5_1000', 'tim_param_0.3_1000', 'tim_param_0.0_1000']
-    models = ['', 'var_1000']
-    #models = ['', 'lmf_1.5_0.3_empirical_tim_0.0_1000', 'lmf_1.5_0.3_empirical_tim_param_0.3_1000']
+    # Configurazioni: (filename, model, label)  oppure  (filename, model)  oppure
+    # {'filename': ..., 'model': ..., 'label': ...}
+    # La label e' opzionale: se omessa si usa quella automatica "filename | model".
+    configs = [
+        #('20_power_2.0.csv', '', 'Real data 20 power 2.0'),
+        #('20_power_2.0.csv', 'var_1000', 'var 1000'),
+        ('s_lam0.2_hmmL_1.2', '', r'$\lambda=0.2,\ \alpha=1.2$'),
+        ('s_lam0.3_hmmL_1.2', '', r'$\lambda=0.3,\ \alpha=1.2$'),
+        ('s_lam0.2_hmmL_1.4', '', r'$\lambda=0.2,\ \alpha=1.4$'),
+        ('s_lam0.3_hmmL_1.4', '', r'$\lambda=0.3,\ \alpha=1.4$'),
+        ('s_3_hmm_1.5', '', r'$N=3,\ \alpha=1.5$'),
+    ]
 
     target_dir = "impact_volume_curve_analysis"
     min_child = 2
-    show_q_dist = True
+    show_q_dist = False
+    show_inset = False      # True: inset con lo zoom | False: nessuno zoom
 
     print("\n" + "="*70)
     print(f"AVVIO ANALISI: {target_dir} (n >= {min_child})")
@@ -315,13 +359,13 @@ if __name__ == "__main__":
 
     os.makedirs(os.path.join("images", target_dir), exist_ok=True)
 
-    img_comparison = f"{target_dir}/var_{function_clean}_comparison"
+    img_comparison = f"{target_dir}/hmm_lambda_comparison"
     print(f"Grafico di confronto complessivo: images/{img_comparison}.png")
     records = plot_aggregate_comparison(
-        file_name_con_estensione,
-        models=models,
+        configs=configs,
         image_name=img_comparison,
         vertical_shift=1.0,
         min_child=min_child,
         show_q_dist=show_q_dist,
+        show_inset=show_inset,
     )

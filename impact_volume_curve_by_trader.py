@@ -254,7 +254,7 @@ if 'slope' in summary.columns and summary['slope'].notna().any():
     # Legenda unica per entrambi gli assi
     h1, l1 = ax.get_legend_handles_labels()
     h2, l2 = ax_r2.get_legend_handles_labels()
-    ax.legend(h1 + h2, l1 + l2, loc='best')
+    ax.legend(h1 + h2, l1 + l2, loc='lower left')
 
     plt.tight_layout()
     slope_path = os.path.join(output_dir, 'slope_per_trader.png')

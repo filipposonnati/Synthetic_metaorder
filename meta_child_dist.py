@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator
 import powerlaw
 import pandas as pd
 
@@ -11,6 +12,7 @@ import pandas as pd
 # ---------------------------------------------------------------------------
 BASE_DIR = Path('database')
 REAL_SUBDIR = 'meta'
+COUNT_THRESHOLD = 2  # Soglia generale sul conteggio: rimuove i valori con frequenza assoluta <= COUNT_THRESHOLD
 
 plt.rcParams.update({
     'font.size': 12,
@@ -29,6 +31,15 @@ def build_filename(nb_traders: int, kind: str, exponent: float) -> str:
         return "1"
     return f"{nb_traders}_{kind}" if kind == 'uniform' else f"{nb_traders}_{kind}_{exponent}"
 
+def filter_by_count_threshold(data: np.ndarray, count_threshold: int = None) -> np.ndarray:
+    """Rimuove i dati i cui valori hanno conteggio (frequenza assoluta) <= count_threshold."""
+    thr = COUNT_THRESHOLD if count_threshold is None else count_threshold
+    if thr is None or thr < 0 or len(data) == 0:
+        return data
+    values, counts_abs = np.unique(data, return_counts=True)
+    valid_values = values[counts_abs > thr]
+    return data[np.isin(data, valid_values)]
+
 def get_pdf_ccdf(data: np.ndarray, density = True):
     """Calcola in modo corretto e rigoroso la PDF (PMF) e la CCDF empirica basandosi sui valori unici (metodo np.unique)."""
     data = data[np.isfinite(data) & (data >= 1)]
@@ -46,7 +57,7 @@ def get_pdf_ccdf(data: np.ndarray, density = True):
     
     return x_vals, pdf, ccdf
 
-def load_data(results_dir: Path, nb_traders: int = None, kind: str = None, exponent: float = None, stem: str = None):
+def load_data(results_dir: Path, nb_traders: int = None, kind: str = None, exponent: float = None, stem: str = None, count_threshold: int = None):
     """Carica i dati .npz dato un insieme di parametri o direttamente uno stem."""
     if stem is None:
         stem = build_filename(nb_traders, kind, exponent)
@@ -57,7 +68,7 @@ def load_data(results_dir: Path, nb_traders: int = None, kind: str = None, expon
 
     df = pd.read_csv(filepath)
     col = 'NbChild' if 'NbChild' in df.columns else df.columns[-1]
-    data = df[col].values
+    data = filter_by_count_threshold(df[col].values, count_threshold=count_threshold)
     iterations = 1
     print(f"[load] {filepath} | n={len(data):,}")
     return iterations, data
@@ -65,7 +76,8 @@ def load_data(results_dir: Path, nb_traders: int = None, kind: str = None, expon
 # ---------------------------------------------------------------------------
 # Fit e Plot singolo
 # ---------------------------------------------------------------------------
-def dist_fit(data: np.ndarray, iterations: int, filename: str) -> None:
+def dist_fit(data: np.ndarray, iterations: int, filename: str, show_ccdf: bool = False, count_threshold: int = None) -> None:
+    data = filter_by_count_threshold(data, count_threshold=count_threshold)
     print(len(data) / iterations)
 
     fit = powerlaw.Fit(data, discrete=True)
@@ -81,8 +93,12 @@ def dist_fit(data: np.ndarray, iterations: int, filename: str) -> None:
     print(f"\n--- Likelihood Ratio Tests:\n  vs Power Law: R = {R_tpl_vs_pl:+.3f}, p = {p_tpl_vs_pl:.4f}")
     print(f"  vs Lognormal: R = {R_tpl_vs_ln:+.3f}, p = {p_tpl_vs_ln:.4f}\n" + "=" * 55)
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5.5))
-    fig.subplots_adjust(wspace=0.35)
+    num_cols = 2 if show_ccdf else 1
+    fig, axes = plt.subplots(1, num_cols, figsize=(6.5 * num_cols, 5.5))
+    if num_cols == 1:
+        axes = [axes]
+    else:
+        fig.subplots_adjust(wspace=0.35)
 
     models = [
         (fit.truncated_power_law, f'Trunc. PL α={tpl.alpha:.2f}, Λ={tpl.Lambda:.4f}', '-', 2.2),
@@ -90,12 +106,16 @@ def dist_fit(data: np.ndarray, iterations: int, filename: str) -> None:
         (fit.lognormal, f'Lognormal μ={ln.mu:.2f} σ={ln.sigma:.2f}', ':', 1.6)
     ]
 
-    for ax, title, plot_method in [(ax1, 'PDF', 'plot_pdf'), (ax2, 'CCDF', 'plot_ccdf')]:
+    plot_targets = [(axes[0], 'PDF', 'plot_pdf')]
+    if show_ccdf:
+        plot_targets.append((axes[1], 'CCDF', 'plot_ccdf'))
+
+    for ax, title, plot_method in plot_targets:
         ax.tick_params(labelsize=9)
         ax.set_title(title, fontsize=11, pad=10)
         ax.grid(True, lw=0.5, ls='--', alpha=0.6)
-        ax.set_xlabel('x')
-        ax.set_ylabel('P(x)' if title == 'PDF' else 'P(X ≥ x)')
+        ax.set_xlabel('n')
+        ax.set_ylabel('P(n)' if title == 'PDF' else r'P(N $\ge$ n)')
 
         getattr(fit, plot_method)(lw=0, marker='o', ms=4, label='Dati empirici', ax=ax)
         for model, label, ls, lw in models:
@@ -112,7 +132,7 @@ def dist_fit(data: np.ndarray, iterations: int, filename: str) -> None:
 # ---------------------------------------------------------------------------
 # Plot di tutte le configurazioni
 # ---------------------------------------------------------------------------
-def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparison=False, show_ratio=False, x_log=False) -> None:
+def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparison=False, show_ratio=False, x_log=False, show_ccdf: bool = False, count_threshold: int = None) -> None:
     dir_path = BASE_DIR / name
     all_data = {}
 
@@ -120,31 +140,47 @@ def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparis
         for cfg in configs:
             stem = build_filename(cfg['nb_traders'], cfg['kind'], cfg['exponent'])
             try:
-                all_data[stem] = load_data(dir_path, stem=stem)
+                all_data[stem] = load_data(dir_path, stem=stem, count_threshold=count_threshold)
             except FileNotFoundError as e:
                 print(f"[warn] {e}")
     else:
         for f in sorted(dir_path.glob("meta_*.csv")):
             stem = f.stem.replace('meta_', '')
-            all_data[stem] = load_data(dir_path, stem=stem)
+            all_data[stem] = load_data(dir_path, stem=stem, count_threshold=count_threshold)
 
     colors = plt.cm.tab10.colors
     pdf_dict = {}
 
-    num_plots = 3 if show_ratio else 2
+    num_plots = 1 + (1 if show_ccdf else 0) + (1 if show_ratio else 0)
     fig, axes = plt.subplots(1, num_plots, figsize=(6 * num_plots, 6))
+    if num_plots == 1:
+        axes = [axes]
 
+    ax_idx = 0
+    ax_pdf = axes[ax_idx]
+    ax_idx += 1
+
+    ax_ccdf = None
+    if show_ccdf:
+        ax_ccdf = axes[ax_idx]
+        ax_idx += 1
+
+    ax_ratio = None
     if show_ratio:
-        ax_pdf, ax_ccdf, ax_ratio = axes
-        plot_configs = [(ax_pdf, 'PDF', 'P(n)'), (ax_ccdf, 'CCDF', 'P(N ≥ n)'), (ax_ratio, 'PDF Ratios', 'Ratio')]
-    else:
-        ax_pdf, ax_ccdf = axes
-        ax_ratio = None
-        plot_configs = [(ax_pdf, 'PDF', 'P(n)'), (ax_ccdf, 'CCDF', 'P(N ≥ n)')]
+        ax_ratio = axes[ax_idx]
+        ax_idx += 1
+
+    plot_configs = [(ax_pdf, 'PDF', 'P(n)')]
+    if show_ccdf and ax_ccdf is not None:
+        plot_configs.append((ax_ccdf, 'CCDF', 'P(N ≥ n)'))
+    if show_ratio and ax_ratio is not None:
+        plot_configs.append((ax_ratio, 'PDF Ratios', 'Ratio'))
 
     for ax, title, ylabel in plot_configs:
         if x_log:
             ax.set_xscale('log')
+        else:
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         ax.set_yscale('log')
         ax.set_xlabel('n')
         ax.set_ylabel(ylabel)
@@ -159,7 +195,8 @@ def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparis
         pdf_dict[traders_key] = (x_vals, counts)
 
         ax_pdf.plot(x_vals, counts, **kw)
-        ax_ccdf.plot(x_vals, ccdf, **kw)
+        if show_ccdf and ax_ccdf is not None:
+            ax_ccdf.plot(x_vals, ccdf, **kw)
 
     if show_ratio and ax_ratio is not None:
         ratios_to_compute = [('1', '4'), ('1', '20'), ('4', '20')]
@@ -193,12 +230,14 @@ def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparis
             lmf_label = f"LMF λ (α={alpha}, λ={lam})"
 
         if 'dist' in locals() and len(dist) > 0:
+            dist = filter_by_count_threshold(dist, count_threshold=count_threshold)
             x_v, cnts, ccdf_l = get_pdf_ccdf(dist)
             kw_lmf = dict(ls='', marker='.', lw=1.5, color='black', label=lmf_label)
             ax_pdf.plot(x_v, cnts, **kw_lmf)
-            ax_ccdf.plot(x_v, ccdf_l, **kw_lmf)
+            if show_ccdf and ax_ccdf is not None:
+                ax_ccdf.plot(x_v, ccdf_l, **kw_lmf)
 
-    ax_ccdf.legend(title="Configurations", title_fontsize=14)
+    ax_pdf.legend(title="Configurations", title_fontsize=14)
 
     plt.tight_layout()
     output_dir = Path(f'images/meta_child_dist')
@@ -209,7 +248,7 @@ def plot_all(name: str, configs: list[dict] = None, lmf_init_conf=None, comparis
 # ---------------------------------------------------------------------------
 # Griglia di confronto tra dati reali e simulazioni (su un'unica riga)
 # ---------------------------------------------------------------------------
-def compare_all_distributions(base_dir: Path, real_config_list: list[dict] = None, sim_config_list: list[dict] = None, image_name: str = "compare_real_vs_simulated_custom", x_log=False) -> None:
+def compare_all_distributions(base_dir: Path, real_config_list: list[dict] = None, sim_config_list: list[dict] = None, image_name: str = "compare_real_vs_simulated_custom", x_log=False, show_ccdf: bool = False, count_threshold: int = None) -> None:
     """
     Confronto basato su liste di configurazioni esplicite, plottate tutte insieme su un'unica riga di grafici (PDF e CCDF).
     """
@@ -218,7 +257,7 @@ def compare_all_distributions(base_dir: Path, real_config_list: list[dict] = Non
         return
 
     # Variabile interna per definire la soglia di rumore: esclude gli n con frequenza assoluta <= a questo valore (es. 1 o 2 valori)
-    noise_threshold = 0
+    noise_threshold = COUNT_THRESHOLD if count_threshold is None else count_threshold
 
     def _load_from_configs(config_list):
         loaded = {}
@@ -237,9 +276,7 @@ def compare_all_distributions(base_dir: Path, real_config_list: list[dict] = Non
                     raw_data = df[col].values
                     
                     # Filtra via il rumore: rimuove i valori di n la cui frequenza assoluta è <= noise_threshold
-                    values, counts_abs = np.unique(raw_data, return_counts=True)
-                    valid_n = values[counts_abs > noise_threshold]
-                    filtered_data = raw_data[np.isin(raw_data, valid_n)]
+                    filtered_data = filter_by_count_threshold(raw_data, count_threshold=noise_threshold)
                     
                     # Salviamo associando subfolder, stem e la label specifica con i dati filtrati
                     loaded[(subfolder, stem, label)] = filtered_data
@@ -259,15 +296,23 @@ def compare_all_distributions(base_dir: Path, real_config_list: list[dict] = Non
 
     colors = plt.cm.tab10.colors
     
-    # Creazione di un'unica riga di subplot (PDF e CCDF) per tutti i dataset
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5.5), squeeze=False)
-    ax_pdf, ax_ccdf = axes[0, 0], axes[0, 1]
+    # Creazione di un'unica riga di subplot (PDF e opzionalmente CCDF) per tutti i dataset
+    num_cols = 2 if show_ccdf else 1
+    fig, axes = plt.subplots(1, num_cols, figsize=(6.5 * num_cols, 5.5), squeeze=False)
+    ax_pdf = axes[0, 0]
+    ax_ccdf = axes[0, 1] if show_ccdf else None
 
-    for ax, title, ylabel in [(ax_pdf, 'PDF', 'P(x)'), (ax_ccdf, 'CCDF', r'$P(X \geq x)$')]:
+    plot_targets = [(ax_pdf, 'PDF', 'P(n)')]
+    if show_ccdf and ax_ccdf is not None:
+        plot_targets.append((ax_ccdf, 'CCDF', r'P(N $\geq$ n)'))
+
+    for ax, title, ylabel in plot_targets:
         if x_log:
             ax.set_xscale('log')
+        else:
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         ax.set_yscale('log')
-        ax.set_xlabel('x')
+        ax.set_xlabel('n')
         ax.set_ylabel(ylabel)
         ax.set_title(title, fontsize=12, pad=8)
         ax.grid(True, lw=0.4, ls='--', alpha=0.6)
@@ -279,18 +324,18 @@ def compare_all_distributions(base_dir: Path, real_config_list: list[dict] = Non
         # Assegnazione dello stile: nero per i dati reali, colori ciclici per le simulazioni
         if 'real' in label.lower() or subfolder == REAL_SUBDIR:
             color = 'black'
-            alpha = 0.9
         else:
             color = colors[i % len(colors)]
-            alpha = 0.85
 
         # Utilizziamo un marker fisso ('o') e la label esatta senza aggiungere lo stem
-        style = dict(ls='', marker='o', ms=3.5, color=color, alpha=alpha, label=label)
+        style = dict(ls='', marker='o', ms=3.5, color=color, alpha=1.0, label=label[:1].upper() + label[1:])
         ax_pdf.plot(x_p, cnt_p, **style)
-        ax_ccdf.plot(x_p, ccdf_p, **style)
+        if show_ccdf and ax_ccdf is not None:
+            ax_ccdf.plot(x_p, ccdf_p, **style)
 
     ax_pdf.legend(fontsize=8, framealpha=0.4, loc='upper right')
-    ax_ccdf.legend(fontsize=8, framealpha=0.4, loc='upper right')
+    if show_ccdf and ax_ccdf is not None:
+        ax_ccdf.legend(fontsize=8, framealpha=0.4, loc='upper right')
 
     out_path = Path(f'images/meta_child_dist/{image_name}.png')
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -299,7 +344,7 @@ def compare_all_distributions(base_dir: Path, real_config_list: list[dict] = Non
     print(f"[save] {out_path}")
     plt.show()
 
-def plot_trader_distributions(configuration: str, min_orders_per_trader: int = 10, x_log: bool = True, data_model = '') -> None:
+def plot_trader_distributions(configuration: str, min_orders_per_trader: int = 10, x_log: bool = True, data_model = '', show_ccdf: bool = False, count_threshold: int = None) -> None:
     """
     Legge il file database/meta/meta_{configuration}.csv e calcola la distribuzione
     della dimensione degli ordini (NbChild) separatamente per ciascun trader.
@@ -324,7 +369,12 @@ def plot_trader_distributions(configuration: str, min_orders_per_trader: int = 1
     # Raggruppamento per trader
     grouped = df.groupby('trader')
     
-    fig, (ax_pdf, ax_ccdf) = plt.subplots(1, 2, figsize=(13, 6))
+    num_cols = 2 if show_ccdf else 1
+    fig, axes = plt.subplots(1, num_cols, figsize=(6.5 * num_cols, 6))
+    if num_cols == 1:
+        axes = [axes]
+    ax_pdf = axes[0]
+    ax_ccdf = axes[1] if show_ccdf else None
     
     colors = plt.cm.tab20.colors
     markers = ['o', 's', '^', 'D', 'v', 'P', 'X', '*']
@@ -334,6 +384,10 @@ def plot_trader_distributions(configuration: str, min_orders_per_trader: int = 1
         
         # Filtro per trader con un numero sufficiente di dati
         if len(nb_child_data) < min_orders_per_trader:
+            continue
+
+        nb_child_data = filter_by_count_threshold(nb_child_data, count_threshold=count_threshold)
+        if len(nb_child_data) == 0:
             continue
             
         x_vals, counts, ccdf = get_pdf_ccdf(nb_child_data)
@@ -348,11 +402,18 @@ def plot_trader_distributions(configuration: str, min_orders_per_trader: int = 1
         )
         
         ax_pdf.plot(x_vals, counts, **kw)
-        ax_ccdf.plot(x_vals, ccdf, **kw)
+        if show_ccdf and ax_ccdf is not None:
+            ax_ccdf.plot(x_vals, ccdf, **kw)
 
-    for ax, title, ylabel in [(ax_pdf, 'PDF', 'P(n)'), (ax_ccdf, 'CCDF', 'P(N ≥ n)')]:
+    plot_targets = [(ax_pdf, 'PDF', 'P(n)')]
+    if show_ccdf and ax_ccdf is not None:
+        plot_targets.append((ax_ccdf, 'CCDF', 'P(N ≥ n)'))
+
+    for ax, title, ylabel in plot_targets:
         if x_log:
             ax.set_xscale('log')
+        else:
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         ax.set_yscale('log')
         ax.set_xlabel('n')
         ax.set_ylabel(ylabel)
@@ -393,32 +454,28 @@ if __name__ == '__main__':
         {'nb_traders': 20, 'kind': 'power', 'exponent': 2.0}
     ]
 
-    # Esecuzione di plot_all passando la lista di configurazioni
-    #plot_all('meta_lmf_emp_tim_param_0.3', configs=my_configs, lmf_init_conf=['lmf_lambda', 1.5, 0.3], comparison=True, x_log=True)
-
     # Configurazione esplicita con specifica delle cartelle, dello stem e delle label personalizzate per il confronto
     real_configs_to_compare = [
         {'folder': 'meta', 'stem': '20_power_2.0', 'label': 'real'},
     ]
 
     sim_configs_to_compare = [
-        {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'LMF lambda'},
-        {'folder': 'meta_lmf_mix_emp_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'LMF mixture'},
+        {'folder': 'meta_lmf_n_emp_tim_param_0.3', 'stem': '20_power_2.0', 'label': r'LMF $N$-fixed'},
+        {'folder': 'meta_lmf_emp_tim_param_0.3', 'stem': '20_power_2.0', 'label': r'LMF $\lambda$'},
+        {'folder': 'meta_lmf_mix_n_emp_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'LMF mix, N = 1'},
         #{'folder': 'meta_nn', 'stem': '20_power_2.0', 'label': 'NN'},
-        {'folder': 'meta_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'AR'},
+        {'folder': 'meta_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'Volumes AR'},
         {'folder': 'meta_gaussian_emp_tim_param_0.3', 'stem': '20_power_2.0', 'label': 'Gaussian'},
     ]
 
     # Esecuzione della comparazione su griglia passando le liste esplicite, specificando lo stem nei config e un image_name personalizzato
-    """
     compare_all_distributions(
         BASE_DIR, 
         real_config_list=real_configs_to_compare, 
         sim_config_list=sim_configs_to_compare, 
         image_name='compare_20_power_2.0', 
-        x_log=True
+        x_log=False
     )
-    """
 
     real_configs_to_compare = [
     ]
@@ -439,22 +496,11 @@ if __name__ == '__main__':
     
     # Esegui l'analisi per singolo trader
     config_scelta = "20_uniform"
-    data_model = 'lmf_emp_tim_param_0.3'
-    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
-    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)
-
-    config_scelta = "20_power_2.0"
-    data_model = 'lmf_emp_tim_param_0.3'
-    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
-    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)
-
-    # Esegui l'analisi per singolo trader
-    config_scelta = "20_uniform"
     data_model = ''
-    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
-    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)
+    plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
+    plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)
 
     config_scelta = "20_power_2.0"
     data_model = ''
-    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
-    #plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)
+    plot_trader_distributions(config_scelta, min_orders_per_trader=20, data_model=data_model)
+    plot_trader_distributions(config_scelta, min_orders_per_trader=20, x_log=False, data_model=data_model)

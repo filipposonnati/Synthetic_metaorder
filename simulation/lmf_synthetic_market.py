@@ -2,6 +2,12 @@
 lmf_synthetic_market.py
 =======================
 Simulatore di mercato sintetico, giorno per giorno.
+
+Modalita' di generazione dei segni (lmf_mode):
+  'n'               : LMF a N trader fissi
+  'lambda'          : lambda-model
+  'mixture'         : lmf_mixture_burst         (lenta lambda + veloce a pool fisso)   -> mixture_params
+  'mixture_lambda'  : lmf_mixture_burst_lambda  (lenta lambda + veloce lambda)         -> mixture_params_lambda
 """
 
 import sys
@@ -14,6 +20,7 @@ sys.path.append(str(parent_dir))
 
 from lmf import simulate_lmf, simulate_lmf_lambda
 from lmf_mixture_burst import simulate_lmf_mixture
+from lmf_mixture_burst_lambda import simulate_lmf_mixture as simulate_lmf_mixture_lambda
 import volumes_generation as vg
 import tim
 import tim_parametric
@@ -78,7 +85,8 @@ def load_price_model(price_model, models_dir, delta, p_price):
     raise ValueError(f"price_model sconosciuto: {price_model!r}")
 
 
-def generate_signs(n_steps, lmf_mode, alpha, n_traders, lambda_lmf, mixture_params):
+def generate_signs(n_steps, lmf_mode, alpha, n_traders, lambda_lmf, mixture_params,
+                   mixture_params_lambda=None):
     origins = None
     if lmf_mode == 'n':
         signs, meta_ids = simulate_lmf(alpha, n_traders, n_steps, return_meta_ids=True)
@@ -86,8 +94,10 @@ def generate_signs(n_steps, lmf_mode, alpha, n_traders, lambda_lmf, mixture_para
         signs, _, _, meta_ids = simulate_lmf_lambda(alpha, lambda_lmf, n_steps, return_meta_ids=True)
     elif lmf_mode == 'mixture':
         signs, meta_ids, origins = simulate_lmf_mixture(n_steps=n_steps, **mixture_params)
+    elif lmf_mode == 'mixture_lambda':
+        signs, meta_ids, origins = simulate_lmf_mixture_lambda(n_steps=n_steps, **(mixture_params_lambda or {}))
     else:
-        raise ValueError("ERRORE nella generazione dei segni.")
+        raise ValueError(f"lmf_mode sconosciuto: {lmf_mode!r} (usare 'n' | 'lambda' | 'mixture' | 'mixture_lambda')")
     return (np.asarray(signs, dtype=float), 
             np.asarray(meta_ids, dtype=np.int64), 
             np.asarray(origins, dtype=np.int8) if origins is not None else None)
@@ -140,6 +150,7 @@ def simulate_day(prices_real, volumes_real, signs_real, rng, lmf_mode, *,
                  alpha, n_traders, lambda_lmf,
                  volume_model, volume_params,
                  price_model, price_params, mixture_params, bootstrap,
+                 mixture_params_lambda=None,
                  length_multiplier=1.0):
     """Ritorna (prices, volumes, signs, meta_ids, origins) con lunghezza scalata da length_multiplier."""
     n_trades = int(len(prices_real) * length_multiplier)
@@ -147,7 +158,8 @@ def simulate_day(prices_real, volumes_real, signs_real, rng, lmf_mode, *,
     p = int(price_params["p"])
     n_tot = n_trades + p
 
-    signs_all, ids_all, origins_all = generate_signs(n_tot, lmf_mode, alpha, n_traders, lambda_lmf, mixture_params)
+    signs_all, ids_all, origins_all = generate_signs(n_tot, lmf_mode, alpha, n_traders, lambda_lmf,
+                                                     mixture_params, mixture_params_lambda)
     signed_real = np.abs(volumes_real) * signs_real
     vols_all = generate_volumes(n_tot, volumes_real, volume_model, volume_params, rng, signed_real=signed_real)
     signed_all = signs_all * vols_all
@@ -162,7 +174,7 @@ def simulate_day(prices_real, volumes_real, signs_real, rng, lmf_mode, *,
 def run(data_dir=DEFAULT_DATA_DIR,
         out_dir=DEFAULT_OUT_DIR,
         models_dir=MODELS_DIR,
-        lmf_mode='lambda',
+        lmf_mode='lambda',            # 'n' | 'lambda' | 'mixture' | 'mixture_lambda'
         alpha=1.5,
         n_traders=None,
         lambda_lmf=0.3,
@@ -175,7 +187,8 @@ def run(data_dir=DEFAULT_DATA_DIR,
         price_model="tim",
         delta=0.0,
         p_price=1000,
-        mixture_params={},
+        mixture_params={},            # parametri di lmf_mixture_burst         (lmf_mode='mixture')
+        mixture_params_lambda={},     # parametri di lmf_mixture_burst_lambda  (lmf_mode='mixture_lambda')
         bootstrap=True,
         length_multiplier=1.0,        # <--- Parametro per incrementare la lunghezza
         pattern="*.csv",
@@ -194,7 +207,8 @@ def run(data_dir=DEFAULT_DATA_DIR,
     if not files:
         raise FileNotFoundError(f"nessun file '{pattern}' in {data_dir}")
 
-    print(f"Simulazione giorno per giorno | multiplier={length_multiplier} | meta_ids={'si' if save_meta_ids else 'no'}")
+    print(f"Simulazione giorno per giorno | lmf_mode={lmf_mode} | multiplier={length_multiplier} | "
+          f"meta_ids={'si' if save_meta_ids else 'no'}")
 
     n_done = 0
     for f in files:
@@ -207,6 +221,7 @@ def run(data_dir=DEFAULT_DATA_DIR,
                 alpha=alpha, n_traders=n_traders, lambda_lmf=lambda_lmf,
                 volume_model=volume_model, volume_params=volume_params,
                 price_model=price_model, price_params=price_params, mixture_params=mixture_params,
+                mixture_params_lambda=mixture_params_lambda,
                 bootstrap=bootstrap, length_multiplier=length_multiplier)
         except ValueError as e:
             print(f"  !! Giorno {f.name} saltato: {e}")
@@ -234,8 +249,8 @@ def run(data_dir=DEFAULT_DATA_DIR,
 if __name__ == "__main__":
     run(
         data_dir=DEFAULT_DATA_DIR,
-        out_dir=Path("..") / "database" / "data_lmf_mix_emp_tim_param_0.3_b_new",
-        lmf_mode='mixture', # 'n' | 'lambda' | 'mixture'
+        out_dir=Path("..") / "database" / "data_lmf_mix_lam_emp_tim_param_0.3",
+        lmf_mode='mixture_lambda', # 'n' | 'lambda' | 'mixture' | 'mixture_lambda'
         alpha=1.5,
         n_traders=100,
         lambda_lmf=0.3,
@@ -244,8 +259,12 @@ if __name__ == "__main__":
         price_model="tim_parametric",
         delta=0.3,
         p_price=1000,
-        #mixture_params={"q": 0.7271357959817075, "n_fast": 1, "alpha_f": 3.017942351947882, "alpha_s": 1.5, "lam_s": 0.20093702627834187, "p_rand": 0.09694934878819295, "p_burst": 0.4062723539276749, "p_geom": 0.6},
-        mixture_params={"q": 0.7391936242190824, "n_fast": 4, "alpha_f": 2.8614939795491496, "alpha_s": 1.5, "lam_s": 0.42201024379363816, "p_rand": 0.017483823458902304, "p_burst": 0.22915331834679695, "p_geom": 0.6},
+        # --- lmf_mode='mixture' (lmf_mixture_burst: veloce a pool fisso, n_fast) ---
+        mixture_params={"q": 0.7271357959817075, "n_fast": 1, "alpha_f": 3.017942351947882, "alpha_s": 1.5, "lam_s": 0.20093702627834187, "p_rand": 0.09694934878819295, "p_burst": 0.4062723539276749, "p_geom": 0.6},
+        #mixture_params={"q": 0.7391936242190824, "n_fast": 4, "alpha_f": 2.8614939795491496, "alpha_s": 1.5, "lam_s": 0.42201024379363816, "p_rand": 0.017483823458902304, "p_burst": 0.22915331834679695, "p_geom": 0.6},
+        # --- lmf_mode='mixture_lambda' (lmf_mixture_burst_lambda: veloce lambda-model, lam_f) ---
+        # valori segnaposto: sostituire con quelli fittati da lmf_mixture_fit_binned_lambda
+        mixture_params_lambda={"q": 0.665, "alpha_f": 2.90, "lam_f": 0.196, "alpha_s": 1.5, "lam_s": 0.273, "p_rand": 0.106, "p_burst": 0.241, "p_geom": 0.6},
         bootstrap=True,
         length_multiplier=1.0,
         seed=42,

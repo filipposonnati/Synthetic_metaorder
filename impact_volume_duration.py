@@ -33,20 +33,20 @@ import matplotlib.pyplot as plt
 # ==========================================
 # CONFIGURAZIONE (stessa logica di impact_volume_curve.py)
 # ==========================================
-model = 'm'      # '' per i dati reali
+model = ''      # '' per i dati reali
 algorithm = 'maitrier'             # 'maitrier' | 'lmf'
 nb_traders = 20
-kind = 'powernb'                     # 'uniform' | 'power'
+kind = 'uniform'                     # 'uniform' | 'power'
 exponent = 2.0
 min_nb_child = 1                   # tieni i metaordini con NbChild > min_nb_child
 CSV_PATH = None                    # se impostato, ignora la costruzione del path qui sopra
 
 DURATION_TARGETS = [50, 70, 100, 200, 500, 800, 1000]   # durata = TradedVolume * DailyVolume; None = automatica
 N_CLASSES_AUTO = 7                 # classi se DURATION_TARGETS e' None
-TOL = 0.20                         # tolleranza relativa sulla durata della classe
+TOL = 0.10                         # tolleranza relativa sulla durata della classe
 N_BINS = 51                        # edge dei bin logaritmici in Q
 MIN_COUNT = 5                      # campioni minimi per bin
-PREF = 0.5                         # pendenza di riferimento: y = PREF * sqrt(x)
+PREF = 1.0                         # pendenza di riferimento: y = PREF * sqrt(x)
 
 XLIM = (1e-6, 1e-2)
 YLIM = (1e-3, 1e-1)
@@ -129,6 +129,7 @@ def main():
         ax.plot(x, y, linestyle='', marker='o', markersize=5, color=colors[k % len(colors)], label=label)
 
     xr = np.logspace(np.log10(XLIM[0]), np.log10(XLIM[1]), 100)
+    print(PREF)
     ax.plot(xr, PREF * np.sqrt(xr), 'k--', linewidth=1.5, label=rf'$y={PREF:g}\sqrt{{x}}$')
 
     ax.set_xscale('log')

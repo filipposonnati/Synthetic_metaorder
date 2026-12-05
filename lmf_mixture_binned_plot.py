@@ -1,8 +1,14 @@
 """
 lmf_mixture_binned_plot.py
 ==========================
-Grafico dell'ACF binnata dei segni: dati empirici vs varie configurazioni di lmf_mixture_burst.
-NESSUN fit: i parametri di ogni configurazione sono scritti a mano nell'array CONFIGS.
+Grafico dell'ACF binnata dei segni: dati empirici vs varie configurazioni di lmf_mixture_burst
+e/o lmf_mixture_burst_lambda. NESSUN fit: i parametri di ogni configurazione sono scritti a mano
+nell'array CONFIGS.
+
+Ogni configurazione sceglie il modello con la chiave 'model':
+  'burst'  (default) : lmf_mixture_burst         -> parametri q, n_fast, alpha_f, alpha_s, lam_s, p_rand, p_burst, p_geom
+  'lambda'           : lmf_mixture_burst_lambda  -> parametri q, alpha_f, lam_f, alpha_s, lam_s, p_rand, p_burst, p_geom
+                       (lenta E veloce entrambe lambda-model; lam_s e lam_f limitati a 0.98/zeta(alpha))
 
 Il grafico e' lo stesso di lmf_mixture_necessity_binned:
   * pannello alto: ACF empirica raw (punti grigi) e binnata (punti neri), ACF binnata di ogni
@@ -16,11 +22,13 @@ import os
 from os import listdir
 import numpy as np
 import pandas as pd
+from scipy.special import zeta
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from lmf_mixture_burst import simulate_lmf_mixture
+from lmf_mixture_burst import simulate_lmf_mixture as simulate_burst
+from lmf_mixture_burst_lambda import simulate_lmf_mixture as simulate_lambda
 from acf import pooled_acf
 
 # ---------------------------------------------------------------------------
@@ -46,22 +54,33 @@ SHOW_RESIDUALS = False                        # pannello dei residui
 
 # ---------------------------------------------------------------------------
 # Configurazioni da confrontare (modificare liberamente)
-# Parametri di simulate_lmf_mixture: q, n_fast, alpha_f, alpha_s, lam_s, p_rand, p_burst, p_geom
-# 'color' e 'ls' sono opzionali.
+#   'model'  : 'burst' (default) oppure 'lambda'
+#   'params' : parametri del simulatore scelto (vedi docstring)
+#   'color', 'ls' opzionali.
 # ---------------------------------------------------------------------------
 CONFIGS = [
-    dict(label='0.5 params',
-         params=dict(q=0.7587, n_fast=3, alpha_f=2.742, alpha_s=1.5, lam_s=0.3111,
-                     p_rand=0.01785, p_burst=0.2370, p_geom=0.6),
-         color='tab:red', ls='-'),
-    dict(label='binned best-fit',
+    #dict(label='Raw ACF fit', model='burst', params=dict(q=0.7587, n_fast=3, alpha_f=2.742, alpha_s=1.5, lam_s=0.3111, p_rand=0.01785, p_burst=0.2370, p_geom=0.6), color='tab:red', ls='-'),
+    dict(label='N = 1',
+         model='burst',
          params=dict(q=0.7271, n_fast=1, alpha_f=3.018, alpha_s=1.5, lam_s=0.2009,
                      p_rand=0.09696, p_burst=0.4063, p_geom=0.6),
          color='tab:blue', ls='-'),
-    dict(label='try',
+    dict(label='N = 2',
+         model='burst',
+         params=dict(q=0.7434, n_fast=2, alpha_f=2.866, alpha_s=1.5, lam_s=0.3047,
+                     p_rand=0.0174, p_burst=0.2323, p_geom=0.6),
+         color='tab:purple', ls='-'),
+    dict(label='N = 3',
+         model='burst',
          params=dict(q=0.735, n_fast=3, alpha_f=3.39, alpha_s=1.5, lam_s=0.198,
                      p_rand=0.0835, p_burst=0.4192, p_geom=0.6),
          color='tab:orange', ls='-'),
+    #dict(label='N = 4', model='burst', params=dict(q=0.7481, n_fast=4, alpha_f=2.760, alpha_s=1.5, lam_s=0.3142, p_rand=0.01778, p_burst=0.2394, p_geom=0.6), color='tab:brown', ls='-'),
+    dict(label=r'$\lambda$',
+         model='lambda',
+         params=dict(q=0.665, alpha_f=2.90, lam_f=0.196, alpha_s=1.5, lam_s=0.273,
+                     p_rand=0.106, p_burst=0.241, p_geom=0.6),
+         color='tab:green', ls='-'),
 ]
 
 # ---------------------------------------------------------------------------
@@ -79,16 +98,33 @@ def empirical_acf():
     return pooled_acf(days, MAX_LAG)[1:]      # lag 1..MAX_LAG
 
 
-def model_acf(params, T=T_SIM, n_seeds=N_SEEDS, seed0=SEED0):
-    p = dict(params)
-    p['n_fast'] = int(round(p.get('n_fast', 1)))
-    # stabilita' del lambda-model: lam_s < (alpha_s - 1) / alpha_s
-    als = p.get('alpha_s', 1.5)
-    if 'lam_s' in p:
-        p['lam_s'] = min(p['lam_s'], 0.98 * (als - 1) / als)
+def _lam_limit(alpha):
+    """Limite di stabilita' del lambda-model con lunghezze Pareto(alpha): 0.98 / zeta(alpha)."""
+    return 0.98 / float(zeta(alpha))
+
+
+def model_acf(cfg, T=T_SIM, n_seeds=N_SEEDS, seed0=SEED0):
+    kind = cfg.get('model', 'burst')
+    p = dict(cfg['params'])
+    if kind == 'burst':
+        simulate = simulate_burst
+        p['n_fast'] = int(round(p.get('n_fast', 1)))
+        # stabilita' del lambda-model lento: lam_s < (alpha_s - 1) / alpha_s
+        als = p.get('alpha_s', 1.5)
+        if 'lam_s' in p:
+            p['lam_s'] = min(p['lam_s'], 0.98 * (als - 1) / als)
+    elif kind == 'lambda':
+        simulate = simulate_lambda
+        p.pop('n_fast', None)                 # non esiste nel modello lambda
+        if 'lam_s' in p:
+            p['lam_s'] = min(p['lam_s'], _lam_limit(p.get('alpha_s', 1.5)))
+        if 'lam_f' in p:
+            p['lam_f'] = min(p['lam_f'], _lam_limit(p.get('alpha_f', 3.0)))
+    else:
+        raise ValueError(f"model sconosciuto: {kind!r} (usare 'burst' o 'lambda')")
     acfs = []
     for s in range(n_seeds):
-        sig, _, _ = simulate_lmf_mixture(T, seed=seed0 + s, **p)
+        sig, _, _ = simulate(T, seed=seed0 + s, **p)
         acfs.append(pooled_acf([sig], MAX_LAG)[1:])
     return np.mean(acfs, axis=0)
 
@@ -136,8 +172,8 @@ def main():
     cmap = plt.get_cmap('tab10')
     b_mod = []
     for i, cfg in enumerate(CONFIGS):
-        print(f"[{i + 1}/{len(CONFIGS)}] {cfg['label']}: {cfg['params']}")
-        b_mod.append(binned(model_acf(cfg['params'])))
+        print(f"[{i + 1}/{len(CONFIGS)}] {cfg['label']} ({cfg.get('model', 'burst')}): {cfg['params']}")
+        b_mod.append(binned(model_acf(cfg)))
 
     print(f"\n{'configurazione':<36}{'gamma coda':>12}")
     for cfg, bm in zip(CONFIGS, b_mod):
@@ -168,7 +204,7 @@ def main():
             axr.semilogx(CENTERS, log_resid(bm, b_emp), marker='s', ms=3, color=color, ls=ls, lw=1.1)
 
     A = tail_amplitude_fixed(b_emp)
-    t = np.logspace(np.log10(TAIL_MIN / 2), np.log10(MAX_LAG), 100)
+    t = np.logspace(0, np.log10(MAX_LAG), 100)
     ax.loglog(t, A * t ** -TAIL_EXP, color='gray', ls=':', lw=2.0, zorder=2,
               label=rf'$\tau^{{-{TAIL_EXP}}}$ (tail, $\alpha_s=1.5$)')
 

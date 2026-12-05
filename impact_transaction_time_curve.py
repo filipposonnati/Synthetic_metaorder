@@ -10,15 +10,127 @@ from scipy.optimize import curve_fit
 from tqdm import tqdm
 
 
-def post_impact_model(x, a, beta):
+# ══════════════════════════════════════════════════════════════════════════════
+# MODELLI DI FIT PER IL DECADIMENTO (x = t/T > 1)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def power_model(x, a, beta):
+    """Decadimento a potenza che tende a zero (modello originale)."""
     return a * (x**(1 - beta) - (x - 1)**(1 - beta))
 
 
-def der_post_impact(x, a, beta):
+def der_power_model(x, a, beta):
     return a * (1 - beta) * (x**(-beta) - (x - 1)**(-beta))
 
 
-def save_transactions(index_time, output_dir='post_transaction_trades'):
+def power_offset_model(x, a, beta, y_inf):
+    """Decadimento a potenza + plateau (impatto permanente Y_inf)."""
+    return y_inf + a * (x**(1 - beta) - (x - 1)**(1 - beta))
+
+
+def der_power_offset_model(x, a, beta, y_inf):
+    return a * (1 - beta) * (x**(-beta) - (x - 1)**(-beta))
+
+
+def exp_offset_model(x, A, tau, y_inf):
+    """Rilassamento esponenziale + plateau."""
+    return y_inf + A * np.exp(-(x - 1) / tau)
+
+
+def der_exp_offset_model(x, A, tau, y_inf):
+    return -(A / tau) * np.exp(-(x - 1) / tau)
+
+
+MODELS = {
+    'power': dict(
+        func=power_model, der=der_power_model,
+        names=['a', 'beta'],
+        p0=lambda Y: [max(Y[0], 1e-4), 0.5],
+        bounds=([0.0, 1e-4], [np.inf, 0.9999]),
+        legend=lambda p, e: rf'Power (no offset): $a={p[0]:.3f}\pm{e[0]:.3f}$, $\beta={p[1]:.3f}\pm{e[1]:.3f}$',
+        style=dict(linestyle=':', color='gray'),
+    ),
+    'power_offset': dict(
+        func=power_offset_model, der=der_power_offset_model,
+        names=['a', 'beta', 'Y_inf'],
+        p0=lambda Y: [max(Y[0] - Y[-1], 1e-3), 0.5, max(Y[-1], 1e-4)],
+        bounds=([0.0, 1e-4, 0.0], [np.inf, 0.9999, np.inf]),
+        legend=lambda p, e: (rf'Power + offset: $Y_\infty={p[2]:.3f}\pm{e[2]:.3f}$, '
+                             rf'$a={p[0]:.3f}\pm{e[0]:.3f}$, $\beta={p[1]:.3f}\pm{e[1]:.3f}$'),
+        style=dict(linestyle='-', color='black'),
+    ),
+    'exp_offset': dict(
+        func=exp_offset_model, der=der_exp_offset_model,
+        names=['A', 'tau', 'Y_inf'],
+        p0=lambda Y: [max(Y[0] - Y[-1], 1e-3), 0.5, max(Y[-1], 1e-4)],
+        bounds=([0.0, 1e-3, 0.0], [np.inf, np.inf, np.inf]),
+        legend=lambda p, e: (rf'Exp + offset: $Y_\infty={p[2]:.3f}\pm{e[2]:.3f}$, '
+                             rf'$A={p[0]:.3f}\pm{e[0]:.3f}$, $\tau={p[1]:.3f}\pm{e[1]:.3f}$'),
+        style=dict(linestyle='--', color='C3'),
+    ),
+}
+
+
+def fit_decay(name, t, Y, Y_err, t_err, rng, n_boot=1000):
+    """
+    Fit IRLS / effective-variance (propaga sia sigma_Y sia sigma_t) del modello `name`.
+    Ritorna un dict con parametri, errori (Birge e bootstrap), chi2, chi2_red, AIC, AICc.
+    """
+    spec = MODELS[name]
+    f, d = spec['func'], spec['der']
+    k = len(spec['names'])
+    bounds = spec['bounds']
+
+    popt, pcov = curve_fit(
+        f, t, Y, sigma=Y_err, absolute_sigma=True,
+        p0=spec['p0'](Y), bounds=bounds, maxfev=10000
+    )
+
+    eff_err = Y_err
+    for _ in range(15):
+        popt_prev = popt.copy()
+        eff_err = np.sqrt(Y_err**2 + (d(t, *popt) * t_err)**2)
+        popt, pcov = curve_fit(
+            f, t, Y, sigma=eff_err, absolute_sigma=True,
+            p0=popt, bounds=bounds, maxfev=10000
+        )
+        if np.allclose(popt, popt_prev, rtol=1e-7, atol=1e-9):
+            break
+
+    n = len(t)
+    dof = n - k
+    chi2 = float(np.sum(((Y - f(t, *popt)) / eff_err) ** 2))
+    chi2_red = chi2 / dof
+
+    pcov_scaled = pcov * max(1.0, chi2_red)          # Birge ratio
+    perr = np.sqrt(np.diag(pcov_scaled))
+
+    boot_params = []
+    for _ in range(n_boot):
+        idx = rng.integers(0, n, size=n)
+        if len(np.unique(idx)) < k + 1:
+            continue
+        try:
+            p_b, _ = curve_fit(
+                f, t[idx], Y[idx], sigma=eff_err[idx], absolute_sigma=True,
+                p0=popt, bounds=bounds, maxfev=5000
+            )
+            boot_params.append(p_b)
+        except Exception:
+            pass
+    if len(boot_params) >= 50:
+        perr_boot = np.std(np.array(boot_params), axis=0, ddof=1)
+    else:
+        perr_boot = np.full(k, np.nan)
+
+    aic = chi2 + 2 * k
+    aicc = aic + 2 * k * (k + 1) / (n - k - 1) if n - k - 1 > 0 else np.nan
+
+    return dict(name=name, popt=popt, perr=perr, perr_boot=perr_boot, chi2=chi2,
+                chi2_red=chi2_red, dof=dof, aic=aic, aicc=aicc, n=n)
+
+
+def save_transactions(index_time, output_dir='post_transaction_trades', config='20_power_2.0'):
     """
     Extract child-order impact data in the *transaction-count* window
     [index_time, index_time + 1] * meta_duration_transactions after the
@@ -28,8 +140,8 @@ def save_transactions(index_time, output_dir='post_transaction_trades'):
     can cluster errors by meta-order (avoiding pseudoreplication when
     multiple trades fall inside the same meta-order window).
     """
-    trades_dir = os.path.join('database', 'trades_20_power_2.0')
-    meta_dir   = os.path.join('database', 'meta_20_power_2.0')
+    trades_dir = os.path.join('database', f'trades_{config}')
+    meta_dir   = os.path.join('database', f'meta_{config}')
     paths = np.array(sorted(listdir(trades_dir)))
 
     meta_cols = [
@@ -53,7 +165,7 @@ def save_transactions(index_time, output_dir='post_transaction_trades'):
 
     out_dir = os.path.join('database', output_dir)
     os.makedirs(out_dir, exist_ok=True)
-    file_path = os.path.join(out_dir, f'20_power_2.0_{index_time}.csv')
+    file_path = os.path.join(out_dir, f'{config}_{index_time}.csv')
     file_exists = os.path.isfile(file_path)
 
     total_rows_written = 0
@@ -263,12 +375,15 @@ plt.rcParams.update({
     'legend.fontsize': 14,
 })
 
-output_dir    = 'post_transaction_trades'
+config        = '20_uniform' # configurazione modificabile (es. '20_power_2.0', '50_exp_1.5', ecc.)
+output_dir    = f'post_transaction_trades_{config}'
 images_subdir = 'impact_transaction_time_curve'
 length        = 3
-n_time_bins   = 20
+n_time_bins   = 30
 power_exp     = 0.5
-min_nb_child  = 5
+min_nb_child  = 10
+show_fit      = False            # True: esegue e disegna il fit del decadimento (t > 1); False: solo i punti Y(t/T)
+fit_model     = 'power_offset'  # 'power' | 'power_offset' | 'exp_offset' | 'all' (confronta tutti con chi2_red e AIC)
 rng           = np.random.default_rng(42)
 
 
@@ -281,11 +396,11 @@ def _csv_has_data_rows(path):
 
 
 for index_time in range(length):
-    csv_path = os.path.join('database', output_dir, f'20_power_2.0_{index_time}.csv')
+    csv_path = os.path.join('database', output_dir, f'{config}_{index_time}.csv')
     if not _csv_has_data_rows(csv_path):
         if os.path.exists(csv_path):
             os.remove(csv_path)
-        save_transactions(index_time, output_dir=output_dir)
+        save_transactions(index_time, output_dir=output_dir, config=config)
 
 # ── per-window: subdivide into fine time bins, estimate Y and Y_err ──────────
 Y_values     = []
@@ -293,7 +408,10 @@ Y_err_values = []
 t_centers    = []
 t_err_values = []
 
-paths = sorted(listdir(os.path.join('database', output_dir)))[:length]
+paths = sorted(
+    f for f in listdir(os.path.join('database', output_dir))
+    if f.startswith(f'{config}_') and f.endswith('.csv')
+)[:length]
 
 for path in tqdm(paths, desc='windows', unit='file'):
     post_trades = pd.read_csv(os.path.join('database', output_dir, path), sep=',')
@@ -384,7 +502,7 @@ for path in tqdm(paths, desc='windows', unit='file'):
     plt.tight_layout()
     os.makedirs(os.path.join('images', images_subdir), exist_ok=True)
     plt.savefig(
-        os.path.join('images', images_subdir, f'{output_dir}_impact_single_{index}.png'),
+        os.path.join('images', images_subdir, f'{config}_{output_dir}_impact_single_{index}.png'),
         dpi=150, bbox_inches='tight'
     )
     plt.close()
@@ -400,108 +518,66 @@ Y_err_values = np.array(Y_err_values)
 print(f'\nTotal points collected: {len(t_centers)}')
 
 # ── restrict to t > 1.0 for the decay fit ────────────────────────────────────
-fit_mask  = t_centers > 1.0
-t_fit     = t_centers[fit_mask]
-t_err_fit = t_err_values[fit_mask]
-Y_fit     = Y_values[fit_mask]
-Y_err_fit = Y_err_values[fit_mask]
+fits = []
+if show_fit:
+    if fit_model != 'all' and fit_model not in MODELS:
+        raise ValueError(f"fit_model deve essere uno tra {list(MODELS) + ['all']}, non '{fit_model}'")
 
-print(f'Points used for decay fit (t > 1.0): {len(t_fit)}')
+    fit_mask  = t_centers > 1.0
+    order     = np.argsort(t_centers[fit_mask])
+    t_fit     = t_centers[fit_mask][order]
+    t_err_fit = t_err_values[fit_mask][order]
+    Y_fit     = Y_values[fit_mask][order]
+    Y_err_fit = Y_err_values[fit_mask][order]
 
-if len(t_fit) < 3:
-    raise SystemExit('Not enough data points (need >= 3) available for the decay fit (t > 1.0).')
+    print(f'Points used for decay fit (t > 1.0): {len(t_fit)}')
 
-# ── IRLS / Effective-Variance Fit (propagating both sigma_Y and sigma_t) ─────
-popt, pcov = curve_fit(
-    post_impact_model, t_fit, Y_fit,
-    sigma=Y_err_fit, absolute_sigma=True,
-    p0=[max(Y_fit[0], 1e-4), 0.5],
-    bounds=([0.0, 1e-4], [np.inf, 0.9999]),
-    maxfev=10000
-)
+    model_names = list(MODELS) if fit_model == 'all' else [fit_model]
+    for name in model_names:
+        k = len(MODELS[name]['names'])
+        if len(t_fit) < k + 1:
+            print(f'[{name}] punti insufficienti ({len(t_fit)} < {k + 1}): fit saltato.')
+            continue
+        try:
+            res = fit_decay(name, t_fit, Y_fit, Y_err_fit, t_err_fit, rng)
+        except (RuntimeError, ValueError) as e:
+            print(f'[{name}] fit non convergito: {e}')
+            continue
+        fits.append(res)
 
-for _ in range(15):
-    popt_prev = popt.copy()
-    dY_dt = der_post_impact(t_fit, *popt)
-    eff_err = np.sqrt(Y_err_fit**2 + (dY_dt * t_err_fit)**2)
-    popt, pcov = curve_fit(
-        post_impact_model, t_fit, Y_fit,
-        sigma=eff_err, absolute_sigma=True,
-        p0=popt,
-        bounds=([0.0, 1e-4], [np.inf, 0.9999]),
-        maxfev=10000
-    )
-    if np.allclose(popt, popt_prev, rtol=1e-7, atol=1e-9):
-        break
+        print(f'\n[{name}] chi2 = {res["chi2"]:.3f}, dof = {res["dof"]}, chi2_red = {res["chi2_red"]:.3f}, '
+              f'AIC = {res["aic"]:.2f}, AICc = {res["aicc"]:.2f}')
+        for nm, v, e, eb in zip(MODELS[name]['names'], res['popt'], res['perr'], res['perr_boot']):
+            print(f'  {nm:6s} = {v:.4f} ± {e:.4f}  (bootstrap std: {eb:.4f})')
 
-a_fit, beta_fit = popt
-residuals = Y_fit - post_impact_model(t_fit, *popt)
-dof = len(t_fit) - len(popt)
-chi2 = np.sum((residuals / eff_err) ** 2)
-chi2_red = chi2 / dof
-
-cov_scale = max(1.0, chi2_red)
-pcov_scaled = pcov * cov_scale
-
-a_err    = np.sqrt(pcov_scaled[0, 0])
-beta_err = np.sqrt(pcov_scaled[1, 1])
-
-n_fit_boot = 1000
-boot_params = []
-for _ in range(n_fit_boot):
-    idx = rng.integers(0, len(t_fit), size=len(t_fit))
-    if len(np.unique(idx)) < 3:
-        continue
-    try:
-        p_b, _ = curve_fit(
-            post_impact_model, t_fit[idx], Y_fit[idx],
-            sigma=eff_err[idx], absolute_sigma=True,
-            p0=popt,
-            bounds=([0.0, 1e-4], [np.inf, 0.9999]),
-            maxfev=5000
-        )
-        boot_params.append(p_b)
-    except Exception:
-        pass
-
-if len(boot_params) >= 50:
-    boot_params = np.array(boot_params)
-    a_err_boot, beta_err_boot = np.std(boot_params, axis=0, ddof=1)
-else:
-    a_err_boot, beta_err_boot = np.nan, np.nan
-
-print(
-    f'Post-impact fit (chi2_red = {chi2_red:.3f}):\n'
-    f'  a    = {a_fit:.4f} ± {a_err:.4f}  (bootstrap std: {a_err_boot:.4f})\n'
-    f'  beta = {beta_fit:.4f} ± {beta_err:.4f}  (bootstrap std: {beta_err_boot:.4f})'
-)
+    if len(fits) > 1:
+        best = min(fits, key=lambda r: r['aicc'] if np.isfinite(r['aicc']) else r['aic'])
+        key = 'aicc' if np.isfinite(best['aicc']) else 'aic'
+        print('\n── Confronto modelli (AIC basso = meglio; ΔAIC > ~2 significativo) ──')
+        print(f'{"modello":14s}{"k":>3s}{"chi2_red":>10s}{"AIC":>10s}{"AICc":>10s}{"ΔAICc":>10s}')
+        for r in sorted(fits, key=lambda r: r[key]):
+            print(f'{r["name"]:14s}{len(MODELS[r["name"]]["names"]):3d}{r["chi2_red"]:10.3f}'
+                  f'{r["aic"]:10.2f}{r["aicc"]:10.2f}{r[key] - best[key]:10.2f}')
 
 # ── plot ──────────────────────────────────────────────────────────────────────
 fig, ax = plt.subplots(figsize=(8, 5))
 
-x_th = np.linspace(t_fit.min(), t_centers.max(), 300)
-y_th = post_impact_model(x_th, a_fit, beta_fit)
-
-eps = 1e-6
-J_a = (post_impact_model(x_th, a_fit + eps, beta_fit) - y_th) / eps
-J_b = (post_impact_model(x_th, a_fit, beta_fit + eps) - y_th) / eps
-y_th_err = np.sqrt(
-    (J_a**2) * pcov_scaled[0, 0]
-    + (J_b**2) * pcov_scaled[1, 1]
-    + 2 * J_a * J_b * pcov_scaled[0, 1]
-)
-
-ax.plot(x_th, y_th, linestyle=':', color='black',
-        label=rf'Fit: $a={a_fit:.3f}\pm{a_err:.3f}$, $\beta={beta_fit:.3f}\pm{beta_err:.3f}$')
+if fits:
+    x_th = np.linspace(t_fit.min(), t_centers.max(), 300)
+    for r in fits:
+        spec = MODELS[r['name']]
+        ax.plot(x_th, spec['func'](x_th, *r['popt']), label=spec['legend'](r['popt'], r['perr']),
+                **spec['style'])
 
 ax.errorbar(t_centers, Y_values, xerr=t_err_values, yerr=Y_err_values,
             linestyle='', marker='o', ms=4, color='C0', label=r'$Y(t/T)$')
 
 ax.set_xlabel(r'$t / T$')
 ax.set_ylabel(r'$I / \sqrt{Q}$')
-ax.legend()
+ax.legend(fontsize=10 if len(fits) > 1 else 12)
 ax.grid(True, which='both', ls='-')
 plt.tight_layout()
 
 os.makedirs(os.path.join('images', images_subdir), exist_ok=True)
-plt.savefig(os.path.join('images', images_subdir, f'{output_dir}_impact_time_curve.png'), dpi=300)
+suffix = f'_{fit_model}' if show_fit else '_nofit'
+plt.savefig(os.path.join('images', images_subdir, f'{config}_{output_dir}_impact_time_curve{suffix}.png'), dpi=300)

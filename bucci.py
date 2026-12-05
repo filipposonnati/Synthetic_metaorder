@@ -207,7 +207,7 @@ if __name__ == '__main__':
     plot_bucci(configurations, save_path=os.path.join('images', 'bucci', 'singular_model', f'{save_name}.png'))
     """
 
-    
+    """
     configurations = [
         BucciConfig(path='database/meta/meta_20_power_2.0.csv', label='Real data (20 power 2.0)'),
         BucciConfig(path='database/meta/meta_10_power_2.0.csv', label='Real data (10 power 2.0)'),
@@ -218,8 +218,6 @@ if __name__ == '__main__':
     ]
 
     plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f'maitrier.png'), show_hidden=False)
-    exit()
-    """
 
     configurations = [
         BucciConfig(path='database/meta/meta_20_power_2.0.csv', label='Real data (20 power 2.0)'),
@@ -265,16 +263,17 @@ if __name__ == '__main__':
     ]
 
     plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f's_hmm_lmf.png'), xlim=(1e-2, 1.2), ylim=(2e-1, 2), show_hidden=False)
+    """
 
     configurations = [
         BucciConfig(path='database/meta/meta_s_3_hmm_1.5.csv', label=r'$N = 3, \alpha = 1.5 $'),
-        BucciConfig(path='database/meta/meta_s_2_hmm_1.5.csv', label=r'$N = 2, \alpha = 1.5 $'),
+        #BucciConfig(path='database/meta/meta_s_2_hmm_1.5.csv', label=r'$N = 2, \alpha = 1.5 $'),
         #BucciConfig(path='database/meta/meta_s_3_hmmP10_1.5.csv', label='inversion 3 hmm pareto 1.5'),
+        BucciConfig(path='database/meta/meta_s_lam0.2_hmmL_1.2.csv', label=r'$\lambda = 0.2, \alpha = 1.2$'),
         BucciConfig(path='database/meta/meta_s_lam0.3_hmmL_1.2.csv', label=r'$\lambda = 0.3, \alpha = 1.2$'),
     ]
 
     plot_bucci(configurations, save_path=os.path.join('images', 'bucci', f's_hmm.png'), xlim=(1e-2, 1.2), ylim=(4e-1, 2), show_hidden=False)
-    """
 
     configurations = [
             BucciConfig(path='database/meta_lmf_emp_tim_param_0.3/meta_lmf.csv', label=r'LMF'),

@@ -395,7 +395,7 @@ def _save(name: str, model: str, **kwargs):
     print(f'  Saved → {path}')
 
 if __name__ == '__main__':
-    function = '20_power_2.0'
+    function = '20_uniform'
     model    = ''
     exponent = 0.5  # set the exponent of Q used in I ~ Q^exponent (0.5 = square root)
     

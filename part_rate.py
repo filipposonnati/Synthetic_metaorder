@@ -6,6 +6,30 @@ from scipy.odr import ODR, Model, RealData
 import os
 from matplotlib.patches import Patch
 
+
+# =============================================================================
+# SELEZIONE SUL PARTICIPATION RATE
+# =============================================================================
+
+def select_participation(df, col='ParticipationRate', exclude_pi_one=True):
+    """
+    Selezione unica sul participation rate, usata da tutte le funzioni.
+
+    Sempre: tiene solo valori finiti e > 0.
+    exclude_pi_one=True : scarta anche i metaordini con pi = 1, cioe' quelli senza trade di altri
+                          trader nella finestra (TradedVolume == MetaVolume). Il confronto e'
+                          fatto con np.isclose, quindi include anche i casi 1 + 1e-16 dovuti
+                          all'aritmetica floating point (differenza di cumsum).
+    exclude_pi_one=False: tiene tutti i metaordini (equivalente a impact_volume_curve.py).
+    """
+    pr = df[col].to_numpy(dtype=float)
+    keep = np.isfinite(pr) & (pr > 0)
+    if exclude_pi_one:
+        keep &= ~np.isclose(pr, 1.0, rtol=1e-9, atol=0.0)
+        keep &= pr < 1.0
+    return df[keep]
+
+
 def linear_func_odr(p, x):
     """Linear plane in log-space: log10(I) = p[0] + p[1]*log10(a) + p[2]*log10(b)."""
     return p[0] + p[1] * x[0] + p[2] * x[1]
@@ -375,7 +399,8 @@ def plot_count_bars(grouped, mask_significance, save_path='images\\part_rate\\pa
     plt.savefig(save_path, dpi=300, bbox_inches='tight', pad_inches=0.5)
     plt.close()
 
-def _load_participation_df(dir_path, path, min_nb_child=1):
+def _load_participation_df(dir_path, path, min_nb_child=1, exclude_pi_one=True):
+    """Carica il csv, calcola il participation rate e applica select_participation."""
     if os.path.exists(os.path.join(dir_path, path + '_' + str(min_nb_child) + '.csv')):
         data_path = os.path.join(dir_path, path + '_' + str(min_nb_child) + '.csv')
     else:
@@ -385,8 +410,7 @@ def _load_participation_df(dir_path, path, min_nb_child=1):
     df = meta[['MetaVolume', 'DailyVolume', 'TradedVolume', 'NbChild', 'MetaImpact']].copy()
     df = df[df['NbChild'] > min_nb_child]
     df['ParticipationRate'] = df['MetaVolume'] / df['TradedVolume']
-    df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=['ParticipationRate'])
-    return df[df['ParticipationRate'] > 0]
+    return select_participation(df, 'ParticipationRate', exclude_pi_one)
 
 
 def _process_and_fit(sub_df, n_bins=51):
@@ -420,19 +444,19 @@ def _process_and_fit(sub_df, n_bins=51):
 
 def plot_impact_volume_by_fractions(dir_path, path, edges=None, min_nb_child=1, min_points=100,
                                     save_path='images/part_rate/impact_volume_fractions.png',
-                                    dist_save_path=None, pr_max=1.0):
+                                    dist_save_path=None, exclude_pi_one=True):
     """
     Come plot_impact_volume_by_deciles, ma i gruppi sono fasce FISSE di participation rate
     (default [0.0, 0.1, ..., 1.0]) invece di quantili: ogni fascia può avere un numero diverso
     di metaordini. Le fasce con meno di `min_points` metaordini vengono saltate.
+    L'ultima fascia non ha limite superiore, cosi' con exclude_pi_one=False i metaordini con
+    pi = 1 (anche 1 + 1e-16) cadono in essa.
     """
     plt.rcParams.update({'font.size': 12, 'axes.titlesize': 18, 'axes.labelsize': 16,
                          'xtick.labelsize': 12, 'ytick.labelsize': 12, 'legend.fontsize': 11})
     edges = np.linspace(0.0, 1.0, 11) if edges is None else np.asarray(edges, dtype=float)
 
-    df = _load_participation_df(dir_path, path, min_nb_child)
-
-    df = df[df['ParticipationRate'] < pr_max]
+    df = _load_participation_df(dir_path, path, min_nb_child, exclude_pi_one)
 
     if df.empty:
         print("Nessun dato valido disponibile.")
@@ -462,9 +486,10 @@ def plot_impact_volume_by_fractions(dir_path, path, edges=None, min_nb_child=1, 
     plt.close(fig_d)
 
     fig, ax1 = plt.subplots(figsize=(11, 7))
-    for i in range(len(edges) - 1):
+    n_fr = len(edges) - 1
+    for i in range(n_fr):
         lo, hi = edges[i], edges[i + 1]
-        in_bin = (pr > lo) & (pr <= hi)          # la prima fascia ha già pr > 0
+        in_bin = (pr > lo) & (pr <= hi) if i < n_fr - 1 else (pr > lo)   # ultima fascia aperta a destra
         sub = df[in_bin]
         if len(sub) < min_points:
             print(f'Fascia ({lo:.2g}, {hi:.2g}]: {len(sub)} metaordini, saltata')
@@ -503,9 +528,9 @@ def plot_impact_volume_by_fractions(dir_path, path, edges=None, min_nb_child=1, 
     print(f"Grafico salvato in: {save_path}")
     plt.close()
 
-def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1, 
+def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1,
                                   save_path='images/part_rate/impact_volume_deciles.png',
-                                  dist_save_path=None, pr_max=1.0):
+                                  dist_save_path=None, exclude_pi_one=True):
     plt.rcParams.update({
         'font.size': 12,
         'axes.titlesize': 18,
@@ -515,31 +540,13 @@ def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1,
         'legend.fontsize': 11
     })
 
-    if os.path.exists(os.path.join(dir_path, path + '_' + str(min_nb_child) + '.csv')):
-        data_path = os.path.join(dir_path, path + '_' + str(min_nb_child) + '.csv')
-    else:
-        data_path = os.path.join(dir_path, path + '.csv')
-        
-    synthetic_meta = pd.read_csv(
-        data_path,
-        sep=',',
-        parse_dates=['BeginTime', 'EndTime']
-    )
+    # Stesso caricamento e stessa selezione di plot_impact_volume_by_fractions:
+    # "All Data" e' quindi identico nei due grafici.
+    df_valid_pr = _load_participation_df(dir_path, path, min_nb_child, exclude_pi_one).copy()
 
-    synthetic_meta = synthetic_meta[synthetic_meta['MetaVolume'] > 0]
-    df_res = synthetic_meta[['MetaVolume', 'DailyVolume', 'TradedVolume', 'NbChild', 'MetaImpact']].copy()
-    df_res = df_res[df_res['NbChild'] > min_nb_child]
-
-    if df_res.empty:
+    if df_valid_pr.empty:
         print("Nessun dato valido disponibile.")
         return
-
-    df_res['ParticipationRate'] = df_res['MetaVolume'] / df_res['TradedVolume']
-
-    df_res = df_res[df_res['ParticipationRate'] < pr_max]
-
-    df_valid_pr = df_res.replace([np.inf, -np.inf], np.nan).dropna(subset=['ParticipationRate'])
-    df_valid_pr = df_valid_pr[df_valid_pr['ParticipationRate'] > 0]
 
     try:
         df_valid_pr['decile'] = pd.qcut(df_valid_pr['ParticipationRate'], q=n_deciles, labels=False, duplicates='drop')
@@ -584,73 +591,6 @@ def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1,
 
     fig, ax1 = plt.subplots(figsize=(11, 7))
 
-    all_x_min = []
-    all_x_max = []
-
-    def process_and_fit(sub_df):
-        min_vol = sub_df['MetaVolume'].min()
-        max_vol = sub_df['MetaVolume'].max()
-        bins = np.logspace(np.log10(min_vol), np.log10(max_vol), 51)
-
-        sub_df_binned = sub_df.copy()
-        sub_df_binned['bin'] = pd.cut(sub_df_binned['MetaVolume'], bins=bins, include_lowest=True)
-
-        grouped = sub_df_binned.groupby('bin', observed=True).agg({
-            'MetaVolume': ['mean', 'std', 'count'],
-            'MetaImpact': ['mean', 'std']
-        }).dropna()
-
-        grouped.columns = ['Q_mean', 'Q_std', 'sample_count', 'I_mean', 'I_std']
-        grouped = grouped[(grouped['Q_mean'] > 0) & (grouped['I_mean'] > 0)]
-
-        if grouped.empty:
-            return None, None
-
-        x_data = grouped['Q_mean'].values
-        y_data = grouped['I_mean'].values
-
-        max_samples = grouped['sample_count'].max()
-        grouped_fit = grouped[grouped['sample_count'] > 0.5 * max_samples].copy()
-
-        fit_res = None
-        if len(grouped_fit) > 2:
-            x_fit_data = grouped_fit['Q_mean'].values
-            y_fit_data = grouped_fit['I_mean'].values
-            counts = grouped_fit['sample_count'].values
-
-            x_sem = np.where(counts > 1, grouped_fit['Q_std'].values / np.sqrt(counts), 1e-8)
-            y_sem = np.where(counts > 1, grouped_fit['I_std'].values / np.sqrt(counts), 1e-8)
-
-            log_x = np.log10(x_fit_data)
-            log_y = np.log10(y_fit_data)
-
-            sigma_log_x = np.maximum(x_sem / (x_fit_data * np.log(10)), 1e-6)
-            sigma_log_y = np.maximum(y_sem / (y_fit_data * np.log(10)), 1e-6)
-
-            def linear_func(p, x):
-                return p[0] * x + p[1]
-
-            model_odr = Model(linear_func)
-            data_odr = RealData(log_x, log_y, sx=sigma_log_x, sy=sigma_log_y)
-            
-            odr = ODR(data_odr, model_odr, beta0=[1.0, 0.0])
-            out = odr.run()
-
-            slope, intercept = out.beta
-            slope_err, _ = out.sd_beta
-
-            x_fit = np.logspace(np.log10(x_fit_data.min()), np.log10(x_fit_data.max()), 100)
-            y_fit = (10**intercept) * (x_fit**slope)
-
-            pred_log = intercept + slope * log_x
-            ss_tot = np.sum((log_y - np.mean(log_y))**2)
-            ss_res = np.sum((log_y - pred_log)**2)
-            r2 = 1 - (ss_res / ss_tot) if ss_tot > 0 else np.nan
-            
-            fit_res = (x_fit, y_fit, slope, slope_err, r2)
-
-        return (x_data, y_data), fit_res
-
     for i, d in enumerate(actual_deciles):
         sub_df = df_valid_pr[df_valid_pr['decile'] == d]
         if sub_df.empty:
@@ -659,14 +599,11 @@ def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1,
         color = cmap(i)
         label_str = f'D{d+1}'
 
-        data_pts, fit_res = process_and_fit(sub_df)
+        data_pts, fit_res = _process_and_fit(sub_df)
         if data_pts is None:
             continue
 
         x_data, y_data = data_pts
-        all_x_min.append(np.min(x_data))
-        all_x_max.append(np.max(x_data))
-
         ax1.plot(x_data, y_data, linestyle='', marker='o', markersize=3.5, color=color, alpha=1.0)
 
         if fit_res is not None:
@@ -676,12 +613,9 @@ def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1,
                 label=f"{label_str}: ${slope:.3f} \\pm {slope_err:.3f}$ ($R^2={r2:.2f}$)"
             )
 
-    data_pts_all, fit_res_all = process_and_fit(df_res)
+    data_pts_all, fit_res_all = _process_and_fit(df_valid_pr)
     if data_pts_all is not None:
         x_data_all, y_data_all = data_pts_all
-        all_x_min.append(np.min(x_data_all))
-        all_x_max.append(np.max(x_data_all))
-        
         ax1.plot(x_data_all, y_data_all, linestyle='', marker='o', markersize=5, color='black', alpha=1.0)
 
         if fit_res_all is not None:
@@ -691,12 +625,8 @@ def plot_impact_volume_by_deciles(dir_path, path, n_deciles=10, min_nb_child=1,
                 label=f"All Data ${slope_all:.3f} \\pm {slope_err_all:.3f}$"
             )
 
-    if all_x_min and all_x_max:
-        global_x_min = 1e-6 #min(all_x_min)
-        global_x_max = 1e-2 #max(all_x_max)
-        x_ref = np.logspace(np.log10(global_x_min), np.log10(global_x_max), 100)
-        y_ref = x_ref**0.5
-        ax1.plot(x_ref, y_ref, linestyle='-', color='black', linewidth=1.2, label=r'$\sqrt{Q}$')
+    x_ref = np.logspace(-6, -2, 100)
+    ax1.plot(x_ref, x_ref**0.5, linestyle='-', color='black', linewidth=1.2, label=r'$\sqrt{Q}$')
 
     ax1.set_xscale('log')
     ax1.set_yscale('log')
@@ -766,21 +696,22 @@ def fit_and_report(g, model_kind, title):
 
 
 if __name__ == '__main__':
-    model = ''
-    model = 'lmf_mix_emp_tim_param_0.3_b'
+    model = 'm'
+    #model = 'lmf_mix_emp_tim_param_0.3_b'
     #model = 'tim_param_0.3'
-    model = 'lmf_emp_tim_param_0.3_dist_exponential_lambda0.15'
+    #model = 'lmf_emp_tim_param_0.3_dist_exponential_lambda0.15'
     #model = 'tim_0.0'
     #model = 'nn'
+    #model = 'lmf_mix_lam_emp_tim_param_0.3'
 
     DIR = os.path.join('database', f'meta{"" if model == "" else f"_{model}"}')
 
     nb_traders = 20
-    kind = 'power'
+    kind = 'uniform'
     exp = '2.0'
     pareto_exp = 1.5
 
-    algorithm = 'lmf'
+    algorithm = 'maitrier'
 
     if algorithm == 'maitrier':
         if kind == 'uniform':
@@ -790,21 +721,24 @@ if __name__ == '__main__':
     elif algorithm == 'lmf':
         conf = 'lmf'
 
-    #conf = 's_lam0.3_hmmL_1.2'
-    #conf = 's_2_hmm_1.5'
-    #conf = 's_lam0.2-0.3-0.38_pf256_1.5_eps0-0.05-0.1_pfblk60000'
-    #conf = 's_pfmix_burst_q0.727136_pc0.406272_af3.01794_1.5'
-    #conf = 's_pfmix_burst_q0.76_pc0.24_af2.74_1.5'             # old
-    #conf = 's_pfmix_burst_q0.739194_pc0.229153_af2.86149_1.5'   # new
-    #conf = 's_pfmix_burst_fit'
-    #conf = 's_pfmix_burst_q0.735_pc0.4192_af3.39_1.5'           # try
+    #conf = 's_lam0.3_hmmL_1.4'
+    #conf = 's_3_hmm_1.5'
+    #conf = 's_mcmc_K1000_1.5_L10'
+    #conf = 's_pfmix_burst_q0.76_pc0.24_af2.74_1.5'              # raw fit
+    #conf = 's_pfmix_burst_q0.739194_pc0.229153_af2.86149_1.5'   # unknown
+    #conf = 's_pfmix_burst_q0.727136_pc0.406272_af3.01794_1.5'   # N = 1
+    #conf = 's_pfmix_burst_q0.7434_pc0.3_af2.866_1.4'            # N = 2
+    #conf = 's_pfmix_burst_q0.735_pc0.4192_af3.39_1.5'           # N = 3
+    #conf = 's_pfmixlam_burst_q0.665_pc0.241_lf0.196_af2.9_1.4'   # lambda   
 
 
     print(conf, model)
 
     THRESHOLD = 0.01
 
-    PR_MAX = 1.0 #0.99           # limite superiore (escluso) del participation rate; 1.0 = nessun suffisso nel nome cartella
+    # True : esclude i metaordini con pi = 1 (nessun trade di altri trader nella finestra)
+    # False: tiene tutti i metaordini (come impact_volume_curve.py)
+    EXCLUDE_PI_ONE = False
 
     path = 'meta_' + conf
     PATH = f'meta_{conf}.csv'
@@ -820,8 +754,9 @@ if __name__ == '__main__':
     df_res['a'] = df_res['MetaVolume']
     df_res['b'] = df_res['MetaVolume'] / df_res['TradedVolume']
 
-    df_res = df_res[df_res['b'] < PR_MAX]
-
+    n_before = len(df_res)
+    df_res = select_participation(df_res, 'b', EXCLUDE_PI_ONE)
+    print(f'EXCLUDE_PI_ONE={EXCLUDE_PI_ONE}: {len(df_res)} / {n_before} metaordini tenuti')
 
     REBIN_BINS = 31        # n. di edge della nuova griglia (sul solo range selezionato)
     REBIN_MIN_COUNT = 5    # n. minimo di campioni per tenere un bin ribinnato
@@ -832,7 +767,7 @@ if __name__ == '__main__':
     selected = grouped[mask_significance]          # bin originali selezionati (prima del rebinning)
 
     prefix = f'{model}_' if model != '' else ''
-    suffix = '' if PR_MAX == 1 else f'_prmax{PR_MAX:g}'
+    suffix = '_nopi1' if EXCLUDE_PI_ONE else ''
     out_name = f'{prefix}{conf}{suffix}'
 
     os.makedirs(f'images\\part_rate\\{out_name}', exist_ok=True)
@@ -862,7 +797,7 @@ if __name__ == '__main__':
         min_nb_child=1,
         save_path=f'images/part_rate/{out_name}/impact_volume_deciles.png',
         dist_save_path=f'images/part_rate/{out_name}/deciles_dist.png',
-        pr_max=PR_MAX
+        exclude_pi_one=EXCLUDE_PI_ONE
     )
 
     plot_impact_volume_by_fractions(
@@ -872,5 +807,5 @@ if __name__ == '__main__':
         min_nb_child=1,
         save_path=f'images/part_rate/{out_name}/impact_volume_fractions.png',
         dist_save_path=f'images/part_rate/{out_name}/fractions_dist.png',
-        pr_max=PR_MAX
+        exclude_pi_one=EXCLUDE_PI_ONE
     )

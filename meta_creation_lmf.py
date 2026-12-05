@@ -135,7 +135,8 @@ def generate_lmf(path, data_dir, start_id=0, include_noise=False, only_slow=Fals
 
 
 if __name__ == '__main__':
-    model = 'lmf_mix_emp_tim_param_0.3_b'
+    #model = 'lmf_mix_emp_tim_param_0.3'
+    model = 'lmf_mix_lam_emp_tim_param_0.3'
     n_filter = 2              # tiene i metaordini con NbChild >= n_filter
     include_noise = False     # True: i trade di rumore (id -1) diventano metaordini da 1 trade
     only_slow = False          # True: considera solo i metaordini slow (filtra i fast)

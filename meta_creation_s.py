@@ -18,15 +18,17 @@ mode = 'pf_mixture'       # 'hmm' (lunghezze geometriche) | 'hmm_pareto' (lunghe
                           # | 'hmm_lambda' (numero di metaordini attivi variabile)
                           # | 'pf_lambda' (filtro a particelle, lambda-model con lunghezze Pareto VERE)
                           # | 'pf_mixture' (filtro a particelle che inverte lmf_mixture_burst/herd; salva 3 file: tutti, _slow, _fast)
+                          # | 'pf_mixture_lambda' (come pf_mixture ma con popolazione lenta E veloce lambda-model,
+                          #                        cioe' inverte lmf_mixture_burst_lambda; salva 3 file: tutti, _slow, _fast)
                           # | 'mcmc' (linking MCMC, lunghezze Pareto)
                           # | 'mcmc_mixture' (MCMC a 2 classi lenta/veloce; salva 3 file: tutti, _slow, _fast) | 'truth'
-nb_traders = 3            # N (modelli a N fisso); puo' essere una lista, es. [2, 3, 4]: scelta per verosimiglianza
-pareto_exp = 1.5          # esponente della Pareto per la lunghezza dei metaordini
+nb_traders = 4            # N (modelli a N fisso); puo' essere una lista, es. [2, 3, 4]: scelta per verosimiglianza
+pareto_exp = 1.4          # esponente della Pareto per la lunghezza dei metaordini
 n_types = 6               # (hmm_pareto) n. di componenti della miscela di geometriche (5-6 consigliato)
-lam = [0.2, 0.3, 0.4]    # (hmm_lambda, pf_lambda) prob. di arrivo di un nuovo metaordine per passo; anche lista
+lam = 0.3                 # (hmm_lambda, pf_lambda) prob. di arrivo di un nuovo metaordine per passo; anche lista
                           # (pf_lambda: il valore critico e' 1/zeta(pareto_exp), ~0.383 per 1.5)
 max_pool = 50             # (hmm_lambda) max metaordini attivi nello stato nascosto
-eps = [0.0, 0.05, 0.1]    # frazione di trade di rumore; anche lista, es. [0.0, 0.05, 0.1]
+eps = 0.0                 # frazione di trade di rumore; anche lista, es. [0.0, 0.05, 0.1]
 block_size = None         # parametri scelti per blocchi di block_size trade (None = per giorno)
 drop_prob = 0.0           # probabilita' di scartare un metaordine con MetaImpact < 0 (0 = mai)
 pf_particles = 256        # (pf_lambda) n. di particelle del run finale
@@ -39,7 +41,9 @@ mcmc_sweeps = 100          # (mcmc) sweep per iterazione EM
 mcmc_stat = 50            # (mcmc) sweep usati per le statistiche per iterazione EM
 mcmc_final = 250          # (mcmc) sweep finali di campionamento
 mcmc_rho = 0.6            # (mcmc) parametro della proposta geometrica sul rango
-mcmc_learn_files = 10     # (mcmc) >0: apprende i parametri una volta su questo numero di giorni (equispaziati nel
+mcmc_learn_files = 10
+
+     # (mcmc) >0: apprende i parametri una volta su questo numero di giorni (equispaziati nel
                           # periodo) e li congela; 0 = comportamento di mcmc_relearn (primo file / ogni file)
 mcmc_burst_dt = 0.0       # (mcmc) secondi; >0 unisce le stampe consecutive con stesso segno e dt < soglia in un solo
                           # evento (consigliato 1e-4 sui dati reali). Il filtro n_filter allora conta gli EVENTI (NbEvents)
@@ -48,13 +52,25 @@ mcmc_relearn = False      # (mcmc) True: riapprende i parametri su ogni file (de
 # --- (pf_mixture) parametri del modello burst/herd: mettere QUI i valori usati nel generatore che riproduce l'ACF ---
 pfm_copy = 'burst'        # 'burst': le copie appartengono al metaordine | 'herd': le copie sono ordini autonomi (Noise)
 #pfm_params = dict(q=0.7271357959817075, p_rand=0.09694934878819295, lam_s=0.20093702627834187, alpha_f=3.017942351947882, pc=0.4062723539276749, p_geom=0.6, n_fast=1)   # pc = p_burst / p_herd; alpha_s = pareto_exp
-pfm_params = dict(q=0.735, p_rand=0.0835, lam_s=0.198, alpha_f=3.39, pc=0.4192, p_geom=0.6, n_fast=3)
+#pfm_params = dict(q=0.735, p_rand=0.0835, lam_s=0.198, alpha_f=3.39, pc=0.4192, p_geom=0.6, n_fast=3)
+pfm_params = dict(q=0.7434, n_fast=2, alpha_f=2.866, alpha_s=1.5, lam_s=0.3047, p_rand=0.0174, p_burst=0.2323, p_geom=0.6)
 pfm_fit = False           # True: stima per massima verosimiglianza i parametri in pfm_fit_free partendo da pfm_params
 pfm_fit_free = ('q', 'p_rand', 'lam_s', 'alpha_f', 'pc', 'p_geom')
 pfm_fit_files = 100        # n. di giorni (equispaziati) usati per la stima
 pfm_particles = 256       # n. di particelle del run finale
 pfm_block = 60000         # trade per blocco (memoria ~ pfm_block * pfm_particles * 7 byte); i metaordini non attraversano i blocchi
 pfm_max_pool = 512         # max metaordini lenti attivi per particella (alzare se "pool pieno" > 1%)
+# --- (pf_mixture_lambda) modello burst/herd con popolazione lenta E veloce lambda-model ---
+pfml_copy = 'burst'       # 'burst': le copie appartengono al metaordine | 'herd': le copie sono ordini autonomi (Noise)
+pfml_params = dict(q=0.665, p_rand=0.106, lam_s=0.273, lam_f=0.196, alpha_f=2.90, pc=0.241, p_geom=0.6)
+                          # mettere QUI i valori fittati da lmf_mixture_fit_binned_lambda (pc = p_burst); alpha_s = pareto_exp
+pfml_fit = False          # True: stima per massima verosimiglianza i parametri in pfml_fit_free partendo da pfml_params
+pfml_fit_free = ('q', 'p_rand', 'lam_s', 'lam_f', 'alpha_f', 'pc', 'p_geom')
+pfml_fit_files = 100      # n. di giorni (equispaziati) usati per la stima
+pfml_particles = 256      # n. di particelle del run finale
+pfml_block = 60000        # trade per blocco (memoria ~ pfml_block * pfml_particles * 7 byte); i metaordini non attraversano i blocchi
+pfml_max_pool = 512       # max metaordini lenti attivi per particella (alzare se "pool pieno lento" > 1%)
+pfml_max_pool_fast = 64   # max metaordini veloci attivi per particella (alzare se "pool pieno veloce" > 1%)
 pre_window = 1000         # n. di trade prima del primo figlio per la colonna PreImbalance
 
 data_dir = 'database\\data'
@@ -97,11 +113,15 @@ else:
     elif mode == 'pf_mixture':
         filename = (f'meta_s_pfmix_{pfm_copy}_q{pfm_params.get("q", 0.65):g}_pc{pfm_params.get("pc", 0.3):g}'
                 f'_af{pfm_params.get("alpha_f", 3.0):g}_{pareto_exp}' + ('_fit' if pfm_fit else ''))
+    elif mode == 'pf_mixture_lambda':
+        filename = (f'meta_s_pfmixlam_{pfml_copy}_q{pfml_params.get("q", 0.65):g}_pc{pfml_params.get("pc", 0.3):g}'
+                f'_lf{pfml_params.get("lam_f", 0.5):g}_af{pfml_params.get("alpha_f", 3.0):g}_{pareto_exp}'
+                + ('_fit' if pfml_fit else ''))
     else:
         filename = f'meta_s_lam{tag(lam)}_hmmL_{pareto_exp}'
-    if mode not in ('mcmc', 'mcmc_mixture', 'pf_mixture') and np.any(np.asarray(eps) > 0):
+    if mode not in ('mcmc', 'mcmc_mixture', 'pf_mixture', 'pf_mixture_lambda') and np.any(np.asarray(eps) > 0):
         filename += f'_eps{tag(eps)}'
-    if mode not in ('mcmc', 'mcmc_mixture', 'pf_lambda', 'pf_mixture') and block_size:
+    if mode not in ('mcmc', 'mcmc_mixture', 'pf_lambda', 'pf_mixture', 'pf_mixture_lambda') and block_size:
         filename += f'_blk{block_size}'
     if mode == 'pf_lambda':
         filename += f'_pfblk{pf_block}'
@@ -116,7 +136,7 @@ stem = filename
 filename = stem + '.csv'
 
 file_path = os.path.join(meta_dir, filename)
-mix = mode in ('mcmc_mixture', 'pf_mixture')
+mix = mode in ('mcmc_mixture', 'pf_mixture', 'pf_mixture_lambda')
 out_paths = {'all': file_path}
 if mix:
     out_paths['slow'] = os.path.join(meta_dir, stem + '_slow.csv')
@@ -150,6 +170,15 @@ if mode == 'pf_mixture':
         pfm_params = methods_s.learn_pfm_params(list(paths[sel]), data_dir, init=pfm_params, free=pfm_fit_free)
     print('[pf_mixture] parametri:', pfm_params)
 
+if mode == 'pf_mixture_lambda':
+    pfml_params = dict(pfml_params, alpha_s=float(pareto_exp))
+    if pfml_fit:
+        sel = np.unique(np.linspace(0, len(paths) - 1, min(pfml_fit_files, len(paths))).round().astype(int))
+        print('file usati per stimare i parametri:', list(paths[sel]))
+        pfml_params = methods_s.learn_pfml_params(list(paths[sel]), data_dir, init=pfml_params,
+                                                  free=pfml_fit_free)
+    print('[pf_mixture_lambda] parametri:', pfml_params)
+
 for path in paths:
     print(path)
     for it in range(iterations):
@@ -164,7 +193,10 @@ for path in paths:
                                      pf_particles=pf_particles, pf_grid_particles=pf_grid_particles,
                                      pf_block=pf_block, pf_max_pool=pf_max_pool,
                                      pfm_params=pfm_params, pfm_copy=pfm_copy, pfm_particles=pfm_particles,
-                                     pfm_block=pfm_block, pfm_max_pool=pfm_max_pool)
+                                     pfm_block=pfm_block, pfm_max_pool=pfm_max_pool,
+                                     pfml_params=pfml_params, pfml_copy=pfml_copy,
+                                     pfml_particles=pfml_particles, pfml_block=pfml_block,
+                                     pfml_max_pool=pfml_max_pool, pfml_max_pool_fast=pfml_max_pool_fast)
         meta = meta[(meta['NbEvents'] if 'NbEvents' in meta.columns else meta['NbChild']) >= n_filter]
         l += len(meta)
 
